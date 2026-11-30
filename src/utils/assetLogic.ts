@@ -1,0 +1,803 @@
+import {
+  Asset,
+  AssetCategory,
+  AssetCondition,
+  AssetFormInput,
+  AssetStatus,
+  AssetTransaction,
+  AuditStatus,
+  TransactionAction,
+} from '../types/asset';
+
+export const STATUS_LABELS: Record<AssetStatus, string> = {
+  available: 'พร้อมใช้งาน',
+  checked_out: 'กำลังเบิกใช้งาน',
+  maintenance: 'ส่งซ่อมบำรุง',
+  damaged: 'ชำรุด / รอจำหน่าย',
+};
+
+export const CATEGORY_LABELS: Record<AssetCategory, string> = {
+  it: 'คอมพิวเตอร์ / ไอที',
+  office: 'อุปกรณ์สำนักงาน',
+  av: 'โสตทัศนูปกรณ์',
+  field: 'เครื่องมือภาคสนาม',
+};
+
+export const CONDITION_LABELS: Record<AssetCondition, string> = {
+  excellent: 'สมบูรณ์ 100%',
+  good: 'ใช้งานได้ดี',
+  fair: 'มีร่องรอยใช้งาน',
+  needs_repair: 'ต้องซ่อมบำรุง',
+};
+
+export const AUDIT_STATUS_LABELS: Record<AuditStatus, string> = {
+  pending: 'ยังไม่ตรวจเช็ค',
+  verified: 'ตรวจพบปกติ',
+  issue: 'พบชำรุด / ต้องซ่อม',
+  missing: 'ไม่พบ / สูญหาย',
+};
+
+export const ACTION_LABELS: Record<TransactionAction, string> = {
+  check_out: 'เบิกใช้งาน',
+  check_in: 'รับคืนเข้าคลัง',
+  audit: 'ตรวจเช็คประจำปี',
+  register: 'ลงทะเบียนใหม่',
+  update: 'แก้ไขข้อมูล',
+};
+
+export interface AssetMetrics {
+  total: number;
+  available: number;
+  checkedOut: number;
+  maintenance: number;
+  damaged: number;
+  auditedCount: number;
+  auditVerifiedCount: number;
+  auditPendingCount: number;
+  auditIssueCount: number;
+  auditPercent: number;
+  totalValue: number;
+}
+
+export function computeAssetMetrics(assets: Asset[]): AssetMetrics {
+  const total = assets.length;
+  let available = 0;
+  let checkedOut = 0;
+  let maintenance = 0;
+  let damaged = 0;
+  let auditedCount = 0;
+  let auditVerifiedCount = 0;
+  let auditPendingCount = 0;
+  let auditIssueCount = 0;
+  let totalValue = 0;
+
+  for (const item of assets) {
+    if (item.status === 'available') available += 1;
+    else if (item.status === 'checked_out') checkedOut += 1;
+    else if (item.status === 'maintenance') maintenance += 1;
+    else if (item.status === 'damaged') damaged += 1;
+
+    if (item.auditStatus === 'pending') {
+      auditPendingCount += 1;
+    } else {
+      auditedCount += 1;
+      if (item.auditStatus === 'verified') auditVerifiedCount += 1;
+      else auditIssueCount += 1;
+    }
+
+    totalValue += Number.isFinite(item.purchaseValue) ? item.purchaseValue : 0;
+  }
+
+  const auditPercent = total === 0 ? 0 : Math.round((auditedCount / total) * 100);
+
+  return {
+    total,
+    available,
+    checkedOut,
+    maintenance,
+    damaged,
+    auditedCount,
+    auditVerifiedCount,
+    auditPendingCount,
+    auditIssueCount,
+    auditPercent,
+    totalValue,
+  };
+}
+
+export interface AssetFilterCriteria {
+  query: string;
+  status: AssetStatus | 'all';
+  category: AssetCategory | 'all';
+}
+
+export function filterAssets(assets: Asset[], criteria: AssetFilterCriteria): Asset[] {
+  const normalizedQuery = criteria.query.trim().toLowerCase();
+
+  return assets.filter((asset) => {
+    if (criteria.status !== 'all' && asset.status !== criteria.status) {
+      return false;
+    }
+    if (criteria.category !== 'all' && asset.category !== criteria.category) {
+      return false;
+    }
+    if (!normalizedQuery) {
+      return true;
+    }
+
+    const searchable = [
+      asset.code,
+      asset.name,
+      asset.serialNumber,
+      asset.location,
+      asset.department,
+      asset.holder,
+      asset.notes,
+      CATEGORY_LABELS[asset.category],
+      STATUS_LABELS[asset.status],
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return searchable.includes(normalizedQuery);
+  });
+}
+
+export function filterAuditAssets(
+  assets: Asset[],
+  auditFilter: AuditStatus | 'all',
+  query: string
+): Asset[] {
+  const normalizedQuery = query.trim().toLowerCase();
+
+  return assets.filter((asset) => {
+    if (auditFilter !== 'all' && asset.auditStatus !== auditFilter) {
+      return false;
+    }
+    if (!normalizedQuery) {
+      return true;
+    }
+
+    const searchable = [
+      asset.code,
+      asset.name,
+      asset.serialNumber,
+      asset.location,
+      asset.department,
+      asset.holder,
+      asset.auditNote,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    return searchable.includes(normalizedQuery);
+  });
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: Partial<Record<keyof AssetFormInput, string>>;
+}
+
+export function validateAssetInput(
+  input: AssetFormInput,
+  existingAssets: Asset[],
+  editingId?: string
+): ValidationResult {
+  const errors: Partial<Record<keyof AssetFormInput, string>> = {};
+  const trimmedCode = input.code.trim();
+  const trimmedName = input.name.trim();
+  const trimmedSerial = input.serialNumber.trim();
+  const trimmedLocation = input.location.trim();
+  const trimmedDept = input.department.trim();
+
+  if (!trimmedCode) {
+    errors.code = 'กรุณาระบุรหัสครุภัณฑ์ (เช่น AST-2026-011)';
+  } else {
+    const duplicate = existingAssets.find(
+      (a) => a.code.trim().toLowerCase() === trimmedCode.toLowerCase() && a.id !== editingId
+    );
+    if (duplicate) {
+      errors.code = `รหัสครุภัณฑ์ "${trimmedCode}" มีอยู่ในระบบแล้ว`;
+    }
+  }
+
+  if (!trimmedName) {
+    errors.name = 'กรุณาระบุชื่อรายการครุภัณฑ์';
+  }
+
+  if (!trimmedSerial) {
+    errors.serialNumber = 'กรุณาระบุหมายเลขซีเรียล (Serial Number)';
+  }
+
+  if (!trimmedLocation) {
+    errors.location = 'กรุณาระบุสถานที่จัดเก็บหรือจุดใช้งาน';
+  }
+
+  if (!trimmedDept) {
+    errors.department = 'กรุณาระบุฝ่ายหรือหน่วยงานที่รับผิดชอบ';
+  }
+
+  if (Number.isNaN(input.purchaseValue) || input.purchaseValue < 0) {
+    errors.purchaseValue = 'มูลค่าครุภัณฑ์ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป';
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+export interface CheckInOutPayload {
+  assetId: string;
+  action: 'check_out' | 'check_in' | 'audit';
+  actorName: string;
+  department: string;
+  location: string;
+  condition: AssetCondition;
+  note: string;
+  photoUrl?: string;
+  fiscalYear: string;
+  timestamp?: string;
+}
+
+export function applyCheckInOutTransaction(
+  assets: Asset[],
+  transactions: AssetTransaction[],
+  payload: CheckInOutPayload
+): { assets: Asset[]; transactions: AssetTransaction[]; updatedAsset: Asset | null } {
+  const target = assets.find((a) => a.id === payload.assetId);
+  if (!target) {
+    return { assets, transactions, updatedAsset: null };
+  }
+
+  const now = payload.timestamp ?? new Date().toISOString();
+  const actor = payload.actorName.trim() || 'เจ้าหน้าที่คลังกลาง';
+  const nextLocation = payload.location.trim() || target.location;
+  const nextDept = payload.department.trim() || target.department;
+
+  let nextStatus: AssetStatus = target.status;
+  let nextHolder = target.holder;
+  let nextAuditStatus: AuditStatus = target.auditStatus;
+  let nextAuditDate = target.auditDate;
+  let nextAuditBy = target.auditBy;
+  let nextAuditNote = target.auditNote;
+
+  if (payload.action === 'check_out') {
+    nextStatus = payload.condition === 'needs_repair' ? 'maintenance' : 'checked_out';
+    nextHolder = actor;
+  } else if (payload.action === 'check_in') {
+    nextStatus = payload.condition === 'needs_repair' ? 'maintenance' : 'available';
+    nextHolder = 'คลังกลางหน่วยงาน';
+  } else if (payload.action === 'audit') {
+    nextAuditStatus = payload.condition === 'needs_repair' ? 'issue' : 'verified';
+    nextAuditDate = now;
+    nextAuditBy = actor;
+    nextAuditNote = payload.note.trim() || `ตรวจผ่าน QR (${CONDITION_LABELS[payload.condition]})`;
+    if (payload.condition === 'needs_repair') {
+      nextStatus = 'maintenance';
+    }
+  }
+
+  const updatedAsset: Asset = {
+    ...target,
+    status: nextStatus,
+    holder: nextHolder,
+    department: nextDept,
+    location: nextLocation,
+    condition: payload.condition,
+    photoUrl: payload.photoUrl ? payload.photoUrl : target.photoUrl,
+    notes: payload.note.trim() ? payload.note.trim() : target.notes,
+    lastUpdated: now,
+    auditYear: payload.fiscalYear,
+    auditStatus: nextAuditStatus,
+    auditDate: nextAuditDate,
+    auditBy: nextAuditBy,
+    auditNote: nextAuditNote,
+  };
+
+  const nextAssets = assets.map((a) => (a.id === target.id ? updatedAsset : a));
+
+  const newTx: AssetTransaction = {
+    id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    assetId: target.id,
+    assetCode: target.code,
+    assetName: target.name,
+    action: payload.action,
+    actorName: actor,
+    department: nextDept,
+    location: nextLocation,
+    condition: payload.condition,
+    note: payload.note.trim() || ACTION_LABELS[payload.action],
+    photoUrl: payload.photoUrl,
+    timestamp: now,
+  };
+
+  return {
+    assets: nextAssets,
+    transactions: [newTx, ...transactions],
+    updatedAsset,
+  };
+}
+
+export interface AnnualAuditDecisionPayload {
+  assetId: string;
+  auditStatus: AuditStatus;
+  inspectorName: string;
+  note: string;
+  photoUrl?: string;
+  fiscalYear: string;
+  timestamp?: string;
+}
+
+export function applyAnnualAuditDecision(
+  assets: Asset[],
+  transactions: AssetTransaction[],
+  payload: AnnualAuditDecisionPayload
+): { assets: Asset[]; transactions: AssetTransaction[] } {
+  const target = assets.find((a) => a.id === payload.assetId);
+  if (!target) {
+    return { assets, transactions };
+  }
+
+  const now = payload.timestamp ?? new Date().toISOString();
+  const inspector = payload.inspectorName.trim() || 'คณะกรรมการตรวจนับพัสดุ';
+
+  let nextStatus = target.status;
+  let nextCondition = target.condition;
+
+  if (payload.auditStatus === 'issue') {
+    nextCondition = 'needs_repair';
+    if (nextStatus === 'available') {
+      nextStatus = 'maintenance';
+    }
+  } else if (payload.auditStatus === 'missing') {
+    nextStatus = 'damaged';
+  }
+
+  const updatedAsset: Asset = {
+    ...target,
+    status: nextStatus,
+    condition: nextCondition,
+    photoUrl: payload.photoUrl ? payload.photoUrl : target.photoUrl,
+    lastUpdated: now,
+    auditYear: payload.fiscalYear,
+    auditStatus: payload.auditStatus,
+    auditDate: payload.auditStatus === 'pending' ? '' : now,
+    auditBy: payload.auditStatus === 'pending' ? '' : inspector,
+    auditNote: payload.note.trim(),
+  };
+
+  const nextAssets = assets.map((a) => (a.id === target.id ? updatedAsset : a));
+
+  if (payload.auditStatus === 'pending') {
+    return { assets: nextAssets, transactions };
+  }
+
+  const newTx: AssetTransaction = {
+    id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    assetId: target.id,
+    assetCode: target.code,
+    assetName: target.name,
+    action: 'audit',
+    actorName: inspector,
+    department: target.department,
+    location: target.location,
+    condition: nextCondition,
+    note: payload.note.trim() || `ตรวจเช็คประจำปี ${payload.fiscalYear}: ${AUDIT_STATUS_LABELS[payload.auditStatus]}`,
+    photoUrl: payload.photoUrl,
+    timestamp: now,
+  };
+
+  return {
+    assets: nextAssets,
+    transactions: [newTx, ...transactions],
+  };
+}
+
+export function getCurrentThaiFiscalYear(date = new Date()): string {
+  const gregorianYear = date.getFullYear();
+  const fiscalGregorian = date.getMonth() >= 9 ? gregorianYear + 1 : gregorianYear;
+  return String(fiscalGregorian + 543);
+}
+
+export function generateNextAssetCode(
+  assets: Asset[],
+  year = String(new Date().getFullYear())
+): string {
+  const prefix = `AST-${year}-`;
+  let maxNum = 0;
+
+  for (const item of assets) {
+    if (item.code.toUpperCase().startsWith(prefix)) {
+      const tail = item.code.slice(prefix.length);
+      const parsed = Number.parseInt(tail, 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export function parseSpreadsheetId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch && urlMatch[1]) {
+    return urlMatch[1];
+  }
+
+  if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+}
+
+export const ASSET_SHEET_HEADERS = [
+  'ID',
+  'AssetCode',
+  'Name',
+  'Category',
+  'SerialNumber',
+  'Location',
+  'Department',
+  'Holder',
+  'Status',
+  'Condition',
+  'PurchaseYear',
+  'PurchaseValue',
+  'PhotoRef',
+  'Notes',
+  'LastUpdated',
+  'AuditYear',
+  'AuditStatus',
+  'AuditDate',
+  'AuditBy',
+  'AuditNote',
+];
+
+export const TRANSACTION_SHEET_HEADERS = [
+  'TransactionID',
+  'AssetCode',
+  'AssetName',
+  'Action',
+  'ActorName',
+  'Department',
+  'Location',
+  'Condition',
+  'Note',
+  'Timestamp',
+  'AssetID',
+  'PhotoRef',
+];
+
+export const AUDIT_SHEET_HEADERS = [
+  'FiscalYear',
+  'AssetCode',
+  'Name',
+  'Category',
+  'SerialNumber',
+  'Department',
+  'Location',
+  'CurrentHolder',
+  'AssetStatus',
+  'AuditStatus',
+  'AuditDate',
+  'Inspector',
+  'AuditNote',
+];
+
+function sanitizePhotoForSheet(photoUrl: string): string {
+  // Google Sheets cells have a 50,000 char limit. Keep URLs or short refs; keep small data URLs under 40,000 chars.
+  if (!photoUrl) return '';
+  if (photoUrl.length <= 40000) return photoUrl;
+  return '';
+}
+
+export function serializeAssetsToSheetRows(assets: Asset[]): string[][] {
+  return [
+    ASSET_SHEET_HEADERS,
+    ...assets.map((a) => [
+      a.id,
+      a.code,
+      a.name,
+      a.category,
+      a.serialNumber,
+      a.location,
+      a.department,
+      a.holder,
+      a.status,
+      a.condition,
+      a.purchaseYear,
+      String(a.purchaseValue ?? 0),
+      sanitizePhotoForSheet(a.photoUrl),
+      a.notes,
+      a.lastUpdated,
+      a.auditYear,
+      a.auditStatus,
+      a.auditDate,
+      a.auditBy,
+      a.auditNote,
+    ]),
+  ];
+}
+
+const VALID_CATEGORIES = new Set<AssetCategory>(['it', 'office', 'av', 'field']);
+const VALID_STATUSES = new Set<AssetStatus>(['available', 'checked_out', 'maintenance', 'damaged']);
+const VALID_CONDITIONS = new Set<AssetCondition>(['excellent', 'good', 'fair', 'needs_repair']);
+const VALID_AUDITS = new Set<AuditStatus>(['pending', 'verified', 'issue', 'missing']);
+const VALID_ACTIONS = new Set<TransactionAction>(['check_out', 'check_in', 'audit', 'register', 'update']);
+
+export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2569'): Asset[] {
+  if (!rows || rows.length < 2) return [];
+
+  const parsed: Asset[] = [];
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || (!row[1]?.trim() && !row[2]?.trim())) continue;
+
+    const categoryRaw = (row[3] || '').trim() as AssetCategory;
+    const statusRaw = (row[8] || '').trim() as AssetStatus;
+    const conditionRaw = (row[9] || '').trim() as AssetCondition;
+    const auditRaw = (row[16] || '').trim() as AuditStatus;
+    const valueParsed = Number(row[11]);
+
+    parsed.push({
+      id: (row[0] || `sheet-asset-${i}`).trim(),
+      code: (row[1] || `AST-2026-${String(i).padStart(3, '0')}`).trim(),
+      name: (row[2] || 'ครุภัณฑ์ไม่ระบุชื่อ').trim(),
+      category: VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : 'office',
+      serialNumber: (row[4] || '-').trim(),
+      location: (row[5] || 'คลังกลางหน่วยงาน').trim(),
+      department: (row[6] || 'ฝ่ายธุรการ').trim(),
+      holder: (row[7] || 'คลังกลางหน่วยงาน').trim(),
+      status: VALID_STATUSES.has(statusRaw) ? statusRaw : 'available',
+      condition: VALID_CONDITIONS.has(conditionRaw) ? conditionRaw : 'good',
+      purchaseYear: (row[10] || fallbackFiscalYear).trim(),
+      purchaseValue: Number.isFinite(valueParsed) && valueParsed >= 0 ? valueParsed : 0,
+      photoUrl: (row[12] || '').trim(),
+      notes: (row[13] || '').trim(),
+      lastUpdated: (row[14] || new Date().toISOString()).trim(),
+      auditYear: (row[15] || fallbackFiscalYear).trim(),
+      auditStatus: VALID_AUDITS.has(auditRaw) ? auditRaw : 'pending',
+      auditDate: (row[17] || '').trim(),
+      auditBy: (row[18] || '').trim(),
+      auditNote: (row[19] || '').trim(),
+    });
+  }
+
+  return parsed;
+}
+
+export function serializeTransactionsToSheetRows(transactions: AssetTransaction[]): string[][] {
+  return [
+    TRANSACTION_SHEET_HEADERS,
+    ...transactions.map((tx) => [
+      tx.id,
+      tx.assetCode,
+      tx.assetName,
+      tx.action,
+      tx.actorName,
+      tx.department,
+      tx.location,
+      tx.condition,
+      tx.note,
+      tx.timestamp,
+      tx.assetId,
+      sanitizePhotoForSheet(tx.photoUrl || ''),
+    ]),
+  ];
+}
+
+export function parseSheetRowsToTransactions(rows: string[][]): AssetTransaction[] {
+  if (!rows || rows.length < 2) return [];
+
+  const parsed: AssetTransaction[] = [];
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || !row[1]?.trim()) continue;
+    const actionRaw = (row[3] || '').trim() as TransactionAction;
+    const conditionRaw = (row[7] || '').trim() as AssetCondition;
+    const photoRef = (row[11] || '').trim();
+
+    parsed.push({
+      id: (row[0] || `sheet-tx-${i}`).trim(),
+      assetId: (row[10] || row[1] || `sheet-tx-${i}`).trim(),
+      assetCode: (row[1] || '').trim(),
+      assetName: (row[2] || '').trim(),
+      action: VALID_ACTIONS.has(actionRaw) ? actionRaw : 'update',
+      actorName: (row[4] || 'เจ้าหน้าที่').trim(),
+      department: (row[5] || '-').trim(),
+      location: (row[6] || '-').trim(),
+      condition: VALID_CONDITIONS.has(conditionRaw) ? conditionRaw : 'good',
+      note: (row[8] || '').trim(),
+      photoUrl: photoRef || undefined,
+      timestamp: (row[9] || new Date().toISOString()).trim(),
+    });
+  }
+
+  return parsed;
+}
+
+export function serializeAuditToSheetRows(assets: Asset[], fiscalYear: string): string[][] {
+  return [
+    AUDIT_SHEET_HEADERS,
+    ...assets.map((a) => [
+      fiscalYear,
+      a.code,
+      a.name,
+      CATEGORY_LABELS[a.category],
+      a.serialNumber,
+      a.department,
+      a.location,
+      a.holder,
+      STATUS_LABELS[a.status],
+      AUDIT_STATUS_LABELS[a.auditStatus],
+      a.auditDate,
+      a.auditBy,
+      a.auditNote,
+    ]),
+  ];
+}
+
+function escapeCsvCell(value: string): string {
+  const raw = String(value ?? '');
+  // Guard against spreadsheet formula injection when opened in Excel/Sheets
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function generateAuditCsv(assets: Asset[], fiscalYear: string): string {
+  const rows = serializeAuditToSheetRows(assets, fiscalYear);
+  const body = rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+  return `\uFEFF${body}`;
+}
+
+/**
+ * Computes a deterministic fingerprint of assets + transactions so we can detect
+ * out-of-band edits made directly in Google Sheets or from another browser session.
+ */
+export function computeSyncFingerprint(
+  assets: Asset[],
+  transactions: AssetTransaction[]
+): string {
+  const sortedAssets = [...assets]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((a) => [
+      a.id,
+      a.code,
+      a.name,
+      a.category,
+      a.serialNumber,
+      a.location,
+      a.department,
+      a.holder,
+      a.status,
+      a.condition,
+      a.purchaseYear,
+      String(a.purchaseValue ?? 0),
+      sanitizePhotoForSheet(a.photoUrl),
+      a.notes,
+      a.lastUpdated,
+      a.auditYear,
+      a.auditStatus,
+      a.auditDate,
+      a.auditBy,
+      a.auditNote,
+    ]);
+
+  const sortedTx = [...transactions]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((tx) => [
+      tx.id,
+      tx.assetCode,
+      tx.action,
+      tx.actorName,
+      tx.timestamp,
+      tx.note,
+    ]);
+
+  const payload = JSON.stringify({ a: sortedAssets, t: sortedTx });
+  // Fast deterministic FNV-1a 64-bit-like dual-32-bit hash (works identically in browser & Node)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < payload.length; i += 1) {
+    const ch = payload.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}-${assets.length}-${transactions.length}`;
+}
+
+export interface MergeResult {
+  assets: Asset[];
+  transactions: AssetTransaction[];
+  addedFromRemote: number;
+  updatedFromRemote: number;
+  keptLocal: number;
+}
+
+/**
+ * Merges local and remote datasets safely without losing updates from other users:
+ * - Assets are matched by `id`; the version with the newer `lastUpdated` timestamp wins.
+ * - Transactions are union-merged by `id` and sorted newest-first.
+ */
+export function mergeAssetDatasets(
+  localAssets: Asset[],
+  localTransactions: AssetTransaction[],
+  remoteAssets: Asset[],
+  remoteTransactions: AssetTransaction[]
+): MergeResult {
+  const mergedMap = new Map<string, Asset>();
+  for (const item of localAssets) {
+    mergedMap.set(item.id, item);
+  }
+
+  let addedFromRemote = 0;
+  let updatedFromRemote = 0;
+  let keptLocal = 0;
+
+  for (const remote of remoteAssets) {
+    const local = mergedMap.get(remote.id);
+    if (!local) {
+      mergedMap.set(remote.id, remote);
+      addedFromRemote += 1;
+    } else {
+      const localTime = Date.parse(local.lastUpdated || '') || 0;
+      const remoteTime = Date.parse(remote.lastUpdated || '') || 0;
+      if (remoteTime > localTime) {
+        mergedMap.set(remote.id, remote);
+        updatedFromRemote += 1;
+      } else {
+        keptLocal += 1;
+      }
+    }
+  }
+
+  const mergedAssets = Array.from(mergedMap.values()).sort((a, b) =>
+    a.code.localeCompare(b.code, 'th')
+  );
+
+  const txMap = new Map<string, AssetTransaction>();
+  for (const tx of remoteTransactions) {
+    txMap.set(tx.id, tx);
+  }
+  for (const tx of localTransactions) {
+    if (!txMap.has(tx.id)) {
+      txMap.set(tx.id, tx);
+    }
+  }
+  const mergedTransactions = Array.from(txMap.values()).sort(
+    (a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0)
+  );
+
+  return {
+    assets: mergedAssets,
+    transactions: mergedTransactions,
+    addedFromRemote,
+    updatedFromRemote,
+    keptLocal,
+  };
+}
+
+export function formatThaiDateTime(isoString: string): string {
+  if (!isoString) return '—';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+  return new Intl.DateTimeFormat('th-TH', {
+    day: '2-digit',
+    month: 'short',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}

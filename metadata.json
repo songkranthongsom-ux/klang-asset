@@ -1,0 +1,6 @@
+{
+  "name": "KLANG ASSET — ระบบจัดการครุภัณฑ์หน่วยงาน",
+  "description": "ระบบจัดการสินทรัพย์และครุภัณฑ์ภายในหน่วยงาน เชื่อมต่อฐานข้อมูล Google Sheets พร้อมสแกน QR Code เช็คอิน-รับคืน ถ่ายภาพสภาพอุปกรณ์ และตรวจเช็ครายชื่อครุภัณฑ์ประจำปี",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
