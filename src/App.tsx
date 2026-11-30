@@ -39,6 +39,10 @@ import {
   isDataImageUrl,
   uploadPhotoToDrive,
 } from './services/googleDrive';
+import {
+  fetchServerSheetsState,
+  pushToServerSheets,
+} from './services/serverSync';
 import { Navbar } from './components/Navbar';
 import { DashboardSection } from './components/DashboardSection';
 import { AssetRegistrySection } from './components/AssetRegistrySection';
@@ -76,6 +80,7 @@ export default function App() {
   );
 
   // Google Auth & Sheets/Drive state (token is NEVER stored in storage; strictly in memory)
+  const [serverAutoMode, setServerAutoMode] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [hasAccessToken, setHasAccessToken] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -153,6 +158,54 @@ export default function App() {
     );
     return () => unsub();
   }, []);
+
+  // Auto-connect to Vercel Service Account API (/api/sheets) if env vars are configured
+  useEffect(() => {
+    let cancelled = false;
+    const initServerConnection = async () => {
+      try {
+        const res = await fetchServerSheetsState(fiscalYear);
+        if (cancelled || !res.configured || !res.spreadsheetId || !res.tabMapping) return;
+
+        setServerAutoMode(true);
+        setAssets(res.assets ?? []);
+        setTransactions(res.transactions ?? []);
+        setConnection({
+          spreadsheetId: res.spreadsheetId,
+          spreadsheetTitle: res.spreadsheetTitle || 'Google Spreadsheet',
+          availableTabs: res.availableTabs ?? [],
+          tabMapping: res.tabMapping,
+          lastSyncedAt: new Date().toISOString(),
+          lastSyncedRevision: res.revision ?? 0,
+          lastSyncedFingerprint: res.fingerprint,
+          driveFolderId: res.driveFolderId,
+          driveFolderUrl: res.driveFolderUrl,
+        });
+
+        const createdNote =
+          res.createdTabs && res.createdTabs.length > 0
+            ? ` (สร้างตารางใหม่: ${res.createdTabs.filter((t) => t !== SYNC_META_TAB).join(', ')})`
+            : '';
+        setSyncStatusMessage(
+          `เชื่อมต่ออัตโนมัติกับ "${res.spreadsheetTitle}" สำเร็จ (${(res.assets ?? []).length} ครุภัณฑ์ · Rev #${res.revision ?? 0})${createdNote}`
+        );
+        if (createdNote) {
+          showToast(`สร้างตารางบน Google Sheets อัตโนมัติเรียบร้อยแล้ว${createdNote}`);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSyncError(
+            err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Sheets อัตโนมัติได้'
+          );
+        }
+      }
+    };
+
+    void initServerConnection();
+    return () => {
+      cancelled = true;
+    };
+  }, [fiscalYear]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -429,6 +482,42 @@ export default function App() {
 
   const handlePullFromSheet = async () => {
     if (!connection) return;
+    if (serverAutoMode) {
+      setIsSyncing(true);
+      setSyncError(null);
+      setSyncStatusMessage(null);
+      try {
+        const res = await fetchServerSheetsState(fiscalYear);
+        if (res.configured && res.spreadsheetId && res.tabMapping) {
+          setAssets(res.assets ?? []);
+          setTransactions(res.transactions ?? []);
+          setConnection((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
+                  availableTabs: res.availableTabs ?? prev.availableTabs,
+                  lastSyncedAt: new Date().toISOString(),
+                  lastSyncedRevision: res.revision ?? 0,
+                  lastSyncedFingerprint: res.fingerprint,
+                  driveFolderId: res.driveFolderId || prev.driveFolderId,
+                  driveFolderUrl: res.driveFolderUrl || prev.driveFolderUrl,
+                }
+              : prev
+          );
+          setSyncStatusMessage(
+            `ดึงข้อมูลล่าสุดจาก Google Sheets สำเร็จ (${(res.assets ?? []).length} ครุภัณฑ์ · Rev #${res.revision ?? 0})`
+          );
+          showToast(`ดึงข้อมูลล่าสุดจาก Google Sheets เรียบร้อยแล้ว (${(res.assets ?? []).length} รายการ)`);
+        }
+      } catch (err) {
+        handleApiError(err, 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้');
+      } finally {
+        setIsSyncing(false);
+      }
+      return;
+    }
+
     const token = await getAccessToken();
     if (!token) {
       setHasAccessToken(false);
@@ -553,6 +642,65 @@ export default function App() {
     }
   };
 
+  const executeServerPush = async (
+    targetAssets: Asset[],
+    targetTransactions: AssetTransaction[],
+    options?: { baseRevision?: number; baseFingerprint?: string; forceOverwrite?: boolean }
+  ) => {
+    if (!connection) return;
+    setIsSyncing(true);
+    setSyncError(null);
+    setSyncStatusMessage(null);
+    try {
+      const result = await pushToServerSheets({
+        assets: targetAssets,
+        transactions: targetTransactions,
+        fiscalYear,
+        tabMapping: connection.tabMapping,
+        baseRevision: options?.baseRevision ?? connection.lastSyncedRevision,
+        baseFingerprint: options?.baseFingerprint ?? connection.lastSyncedFingerprint,
+        updatedBy: user?.displayName || user?.email || 'เจ้าหน้าที่คลังกลาง',
+        forceOverwrite: options?.forceOverwrite,
+      });
+
+      if (result.conflict) {
+        setSyncConflict(result.info);
+        return;
+      }
+
+      setAssets(result.assets);
+      setTransactions(result.transactions);
+      setConnection((prev) =>
+        prev
+          ? {
+              ...prev,
+              availableTabs: result.availableTabs,
+              lastSyncedAt: result.updatedAt,
+              lastSyncedRevision: result.revision,
+              lastSyncedFingerprint: result.fingerprint,
+              driveFolderId: result.driveFolderId || prev.driveFolderId,
+              driveFolderUrl: result.driveFolderUrl || prev.driveFolderUrl,
+            }
+          : prev
+      );
+      const photoNote =
+        result.uploadedPhotoCount > 0
+          ? ` · อัปโหลดรูปขึ้น Drive ${result.uploadedPhotoCount} รูป`
+          : '';
+      setSyncStatusMessage(
+        `อัปเดตข้อมูลลง "${connection.spreadsheetTitle}" สำเร็จ (${result.assets.length} ครุภัณฑ์ · Rev #${result.revision}${photoNote})`
+      );
+      if (result.driveWarning) {
+        setSyncError(result.driveWarning);
+      }
+      showToast(`ซิงค์ข้อมูลขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
+    } catch (err) {
+      handleApiError(err, 'ไม่สามารถเขียนข้อมูลลง Google Sheets ได้');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const handlePushToSheetRequest = (
     targetAssets: Asset[] = assets,
     targetTransactions: AssetTransaction[] = transactions
@@ -582,6 +730,11 @@ export default function App() {
       confirmLabel: 'ตรวจสอบและซิงค์ข้อมูล',
       variant: 'navy',
       onConfirm: async () => {
+        if (serverAutoMode) {
+          await executeServerPush(targetAssets, targetTransactions);
+          return;
+        }
+
         const token = await getAccessToken();
         if (!token) {
           setHasAccessToken(false);
@@ -657,12 +810,20 @@ export default function App() {
       syncConflict.remoteAssets,
       syncConflict.remoteTransactions
     );
-    await executePush(
-      merged.assets,
-      merged.transactions,
-      Math.max(syncConflict.remoteRevision, syncConflict.localBaseRevision) + 1,
-      pendingRowCountsRef.current
-    );
+    if (serverAutoMode) {
+      await executeServerPush(merged.assets, merged.transactions, {
+        baseRevision: syncConflict.remoteRevision,
+        baseFingerprint: syncConflict.remoteFingerprint,
+        forceOverwrite: true,
+      });
+    } else {
+      await executePush(
+        merged.assets,
+        merged.transactions,
+        Math.max(syncConflict.remoteRevision, syncConflict.localBaseRevision) + 1,
+        pendingRowCountsRef.current
+      );
+    }
     showToast(
       `ผสานข้อมูลสำเร็จ (เพิ่มจากชีต ${merged.addedFromRemote}, อัปเดตจากชีต ${merged.updatedFromRemote} รายการ)`
     );
@@ -690,6 +851,14 @@ export default function App() {
 
   const handleResolveConflictForceOverwrite = async () => {
     if (!syncConflict) return;
+    if (serverAutoMode) {
+      await executeServerPush(assets, transactions, {
+        baseRevision: syncConflict.remoteRevision,
+        baseFingerprint: syncConflict.remoteFingerprint,
+        forceOverwrite: true,
+      });
+      return;
+    }
     await executePush(
       assets,
       transactions,
@@ -834,7 +1003,7 @@ export default function App() {
               <span role="status" className="text-[13px] font-medium text-[var(--primary)]">
                 {toastMessage}
               </span>
-              {connection && hasAccessToken && (
+              {connection && (serverAutoMode || hasAccessToken) && (
                 <button
                   type="button"
                   onClick={() => handlePushToSheetRequest()}
@@ -894,12 +1063,13 @@ export default function App() {
             onUpdateAudit={handleUpdateAnnualAudit}
             onJumpToQrAudit={handleOpenQuickCheckInOut}
             onSyncAuditToSheets={() => handlePushToSheetRequest()}
-            isSheetsConnected={Boolean(connection && hasAccessToken)}
+            isSheetsConnected={Boolean(connection && (serverAutoMode || hasAccessToken))}
           />
         )}
 
         {activeView === 'sheets' && (
           <GoogleSheetsSection
+            serverAutoMode={serverAutoMode}
             user={user}
             hasAccessToken={hasAccessToken}
             isLoggingIn={isLoggingIn}

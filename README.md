@@ -1,13 +1,26 @@
 # KLANG ASSET — ระบบจัดการครุภัณฑ์หน่วยงาน
 
-ระบบจัดการสินทรัพย์และครุภัณฑ์ภายในหน่วยงาน เชื่อมต่อฐานข้อมูลจริงบน **Google Sheets** เก็บภาพถ่ายสภาพอุปกรณ์บน **Google Drive** พร้อมระบบสแกน QR Code เช็คอิน-รับคืน ตรวจเช็คประจำปี และระบบป้องกันการเขียนทับข้อมูล (Overwrite Protection + Smart Merge)
+ระบบจัดการสินทรัพย์และครุภัณฑ์ภายในหน่วยงาน เชื่อมต่อฐานข้อมูลจริงบน **Google Sheets** อัตโนมัติผ่าน **Service Account (Vercel Serverless API)** เก็บภาพถ่ายสภาพอุปกรณ์บน **Google Drive** พร้อมระบบสแกน QR Code เช็คอิน-รับคืน ตรวจเช็คประจำปี และระบบป้องกันการเขียนทับข้อมูล (Overwrite Protection + Smart Merge)
 
 ## ความสามารถหลัก
-- **ฐานข้อมูลกลางบน Google Sheets**: สร้างหรือเชื่อมต่อสเปรดชีตเดิม รองรับ Dynamic Tab Mapping และเขียนข้อมูลแบบ `RAW` เพื่อป้องกัน Formula Injection
-- **เก็บรูปภาพบน Google Drive**: อัปโหลดภาพถ่ายครุภัณฑ์เข้าโฟลเดอร์ `KlangAsset_Photos` บน Google Drive อัตโนมัติ และบันทึกเฉพาะลิงก์ลง Google Sheets
-- **ระบบป้องกันการเขียนทับ (Overwrite Protection)**: ตรวจสอบเวอร์ชัน (`_SyncMeta` revision + fingerprint) ก่อนซิงค์ทุกครั้ง หากพบการแก้ไขจากเครื่องอื่นจะเปิดหน้าต่างเลือก **Smart Merge**, **ดึงข้อมูลล่าสุด**, หรือ **บังคับเขียนทับ**
+- **เชื่อมต่ออัตโนมัติ & สร้างตารางให้เลย**: เพียงตั้งค่า Environment Variables ใน Vercel ระบบจะเชื่อม `GOOGLE_SHEET_ID` อัตโนมัติ และสร้างแท็บ + หัวตาราง (`Assets`, `Transactions`, `AnnualAudit_<ปีงบประมาณ>`, `_SyncMeta`) พร้อมจัดรูปแบบหัวตารางและ Freeze Row 1 ให้ทันทีเมื่อเปิดเว็บครั้งแรก
+- **เก็บรูปภาพบน Google Drive**: อัปโหลดภาพถ่ายครุภัณฑ์เข้าโฟลเดอร์ Google Drive อัตโนมัติ และบันทึกเฉพาะลิงก์ลง Google Sheets
+- **ระบบป้องกันการเขียนทับ (Overwrite Protection)**: ตรวจสอบเวอร์ชัน (`_SyncMeta` revision + fingerprint) ฝั่ง Server ก่อนเขียนทุกครั้ง หากพบการแก้ไขจากเครื่องอื่นจะตอบกลับ `409 Conflict` ให้ผู้ใช้เลือก **Smart Merge**, **ดึงข้อมูลล่าสุด**, หรือ **บังคับเขียนทับ**
 - **สแกน QR Code & พิมพ์ป้ายสติกเกอร์**: สแกนผ่านกล้องสดหรืออัปโหลดรูปภาพ QR และพิมพ์ป้ายสติกเกอร์แบบสะอาดเฉพาะตัวป้าย
 - **ตรวจเช็คประจำปี**: ติ๊กตรวจรายชิ้น แนบภาพถ่ายหลักฐาน และส่งออกรายงาน CSV (UTF-8 BOM เปิดภาษาไทยใน Excel ได้ทันที)
+
+## การตั้งค่า Environment Variables บน Vercel (Production Auto-Connect)
+
+ใส่ค่าต่อไปนี้ใน **Vercel Project → Settings → Environment Variables**:
+
+| ตัวแปร | คำอธิบาย |
+| --- | --- |
+| `GOOGLE_SHEET_ID` | รหัส Spreadsheet ID จากลิงก์ Google Sheets |
+| `GOOGLE_CLIENT_EMAIL` | อีเมลของ Google Service Account |
+| `GOOGLE_PRIVATE_KEY` | Private Key ของ Service Account (วางทั้งก้อนรวม `-----BEGIN PRIVATE KEY-----`) |
+| `GOOGLE_DRIVE_FOLDER_ID` | *(แนะนำ)* Folder ID ของโฟลเดอร์ Google Drive สำหรับเก็บรูปภาพครุภัณฑ์ |
+
+> **สำคัญ:** อย่าลืมกด **Share (แชร์)** ไฟล์ Google Sheets (และโฟลเดอร์ Google Drive หากใช้ `GOOGLE_DRIVE_FOLDER_ID`) ให้กับอีเมลใน `GOOGLE_CLIENT_EMAIL` โดยกำหนดสิทธิ์เป็น **Editor**
 
 ## การติดตั้งและรันในเครื่อง (Local Development)
 
@@ -19,17 +32,7 @@ npm run dev
 ## การทดสอบและตรวจสอบโค้ด
 
 ```bash
-npm run lint   # TypeScript typecheck
+npm run lint   # TypeScript typecheck (Frontend + API)
 npm test       # Unit tests (assetLogic)
 npm run build  # Production build
 ```
-
-## การตั้งค่าก่อนใช้งานจริงบน Production (Vercel)
-1. **เปิดใช้งาน API ใน Google Cloud Console** (โปรเจกต์เดียวกับ `firebase-applet-config.json`):
-   - เปิด **Google Sheets API**
-   - เปิด **Google Drive API**
-2. **เพิ่มโดเมน Vercel ใน Firebase Authentication**:
-   - ไปที่ Firebase Console → **Authentication** → **Settings** → **Authorized domains**
-   - กด **Add domain** แล้วเพิ่มโดเมนของเว็บที่ Deploy บน Vercel (เช่น `klang-asset.vercel.app`) เพื่อให้ปุ่ม **Sign in with Google** ทำงานได้
-3. **OAuth Consent Screen**:
-   - เพิ่ม Scope `https://www.googleapis.com/auth/spreadsheets` และ `https://www.googleapis.com/auth/drive.file` และเพิ่มอีเมลเจ้าหน้าที่ใน Test users (หรือ Publish app ในองค์กร)

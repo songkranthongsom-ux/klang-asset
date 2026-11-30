@@ -22,6 +22,7 @@ import {
 } from '../utils/assetLogic';
 
 interface GoogleSheetsSectionProps {
+  serverAutoMode: boolean;
   user: User | null;
   hasAccessToken: boolean;
   isLoggingIn: boolean;
@@ -44,6 +45,7 @@ interface GoogleSheetsSectionProps {
 }
 
 export function GoogleSheetsSection({
+  serverAutoMode,
   user,
   hasAccessToken,
   isLoggingIn,
@@ -113,7 +115,16 @@ export function GoogleSheetsSection({
               สถานะการยืนยันตัวตน
             </span>
 
-            {user && hasAccessToken ? (
+            {serverAutoMode ? (
+              <div className="space-y-2.5">
+                <div className="text-[15px] font-semibold text-[#15803d]">
+                  เชื่อมต่ออัตโนมัติ (Service Account)
+                </div>
+                <p className="text-[13px] text-[var(--muted-foreground)] leading-relaxed">
+                  ระบบเชื่อมต่อ Google Sheets และสร้างตารางอัตโนมัติผ่าน Vercel Environment Variables แล้ว เจ้าหน้าที่ทุกคนสามารถใช้งานและซิงค์ได้ทันทีโดยไม่ต้องล็อกอินซ้ำ
+                </p>
+              </div>
+            ) : user && hasAccessToken ? (
               <div className="space-y-4">
                 <div className="space-y-1">
                   <div className="text-[15px] font-semibold text-[var(--foreground)]">
@@ -382,7 +393,7 @@ export function GoogleSheetsSection({
                 <button
                   type="button"
                   onClick={onPullFromSheet}
-                  disabled={!hasAccessToken || isSyncing}
+                  disabled={(!serverAutoMode && !hasAccessToken) || isSyncing}
                   className="inline-flex items-center gap-2 h-11 px-5 rounded-[2px] border border-[var(--foreground)] bg-white text-[13px] font-medium text-[var(--foreground)] hover:bg-[var(--card)] disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
                   {isSyncing ? (
@@ -396,7 +407,7 @@ export function GoogleSheetsSection({
                 <button
                   type="button"
                   onClick={onPushToSheet}
-                  disabled={!hasAccessToken || isSyncing}
+                  disabled={(!serverAutoMode && !hasAccessToken) || isSyncing}
                   className="inline-flex items-center gap-2 h-11 px-6 rounded-[2px] bg-[var(--primary)] text-white text-[13px] font-medium hover:bg-[#122a52] disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
                   <ArrowUpFromLine className="w-4 h-4" />
