@@ -203,11 +203,11 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
           </blockquote>
           <figcaption className="flex items-center gap-3 text-[13px]">
             <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center font-semibold text-white">
-              กพ
+              ผพ
             </div>
             <div>
-              <div className="font-medium text-white">คณะทำงานบริหารและตรวจนับพัสดุ</div>
-              <div className="text-white/65 text-[12px]">ฝ่ายธุรการและเทคโนโลยีสารสนเทศ</div>
+              <div className="font-medium text-white">แผนพัฒนาระบบการเงินผู้ป่วย</div>
+              <div className="text-white/65 text-[12px]">ฝ่ายบริหารรายได้</div>
             </div>
           </figcaption>
         </figure>
