@@ -1,6 +1,7 @@
 export type AssetStatus = 'available' | 'checked_out' | 'maintenance' | 'damaged';
 
-export type AssetCategory = 'it' | 'office' | 'av' | 'field';
+// Dynamic category key (supports built-in defaults + admin-defined categories)
+export type AssetCategory = string;
 
 export type AssetCondition = 'excellent' | 'good' | 'fair' | 'needs_repair';
 
@@ -8,7 +9,37 @@ export type AuditStatus = 'pending' | 'verified' | 'issue' | 'missing';
 
 export type TransactionAction = 'check_out' | 'check_in' | 'audit' | 'register' | 'update';
 
-export type AppView = 'dashboard' | 'registry' | 'scanner' | 'audit' | 'sheets';
+export type AppView = 'dashboard' | 'registry' | 'scanner' | 'audit' | 'settings' | 'sheets';
+
+export type UserRole = 'admin' | 'staff';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  department: string;
+}
+
+export interface ManagedUser extends AuthUser {
+  createdAt: string;
+  active: boolean;
+}
+
+export interface CategoryOption {
+  key: string;
+  label: string;
+}
+
+export interface DepartmentOption {
+  key: string;
+  label: string;
+}
+
+export interface OrganizationSettings {
+  categories: CategoryOption[];
+  departments: DepartmentOption[];
+}
 
 export interface Asset {
   id: string;
@@ -103,5 +134,8 @@ export interface ConfirmDialogState {
   details: string[];
   confirmLabel: string;
   variant?: 'navy' | 'danger' | 'highlight';
+  /** When set, user must type this exact string (e.g. asset code) to unlock confirm button */
+  requireConfirmText?: string;
+  requireConfirmLabel?: string;
   onConfirm: () => Promise<void> | void;
 }

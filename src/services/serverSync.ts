@@ -1,4 +1,10 @@
-import { Asset, AssetTransaction, SheetTabMapping, SyncConflictInfo } from '../types/asset';
+import {
+  Asset,
+  AssetTransaction,
+  OrganizationSettings,
+  SheetTabMapping,
+  SyncConflictInfo,
+} from '../types/asset';
 
 export interface ServerSheetsInitResponse {
   configured: boolean;
@@ -10,6 +16,7 @@ export interface ServerSheetsInitResponse {
   createdTabs?: string[];
   assets?: Asset[];
   transactions?: AssetTransaction[];
+  settings?: OrganizationSettings;
   revision?: number;
   updatedBy?: string;
   updatedAt?: string;
@@ -63,6 +70,7 @@ export async function fetchServerSheetsState(
 export async function pushToServerSheets(params: {
   assets: Asset[];
   transactions: AssetTransaction[];
+  settings?: OrganizationSettings;
   fiscalYear: string;
   tabMapping: SheetTabMapping;
   baseRevision?: number;
@@ -105,4 +113,28 @@ export async function pushToServerSheets(params: {
   }
 
   return data as unknown as ServerSheetsPushSuccess;
+}
+
+export async function saveSettingsToServerSheets(
+  settings: OrganizationSettings,
+  fiscalYear: string
+): Promise<OrganizationSettings> {
+  const res = await fetch('/api/sheets', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      action: 'saveSettings',
+      settings,
+      fiscalYear,
+    }),
+  });
+
+  const data = (await res.json()) as { settings?: OrganizationSettings; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'ไม่สามารถบันทึกการตั้งค่าลง Google Sheets ได้');
+  }
+  return data.settings || settings;
 }

@@ -6,7 +6,9 @@ import {
   AssetFormInput,
   AssetTransaction,
   AuditStatus,
+  AuthUser,
   ConfirmDialogState,
+  OrganizationSettings,
   SheetTabMapping,
   SpreadsheetConnection,
   SyncConflictInfo,
@@ -14,6 +16,8 @@ import {
 import { SEED_ASSETS, SEED_TRANSACTIONS } from './data/seedAssets';
 import {
   CheckInOutPayload,
+  DEFAULT_ORG_SETTINGS,
+  STATUS_LABELS,
   applyAnnualAuditDecision,
   applyCheckInOutTransaction,
   getCurrentThaiFiscalYear,
@@ -42,12 +46,17 @@ import {
 import {
   fetchServerSheetsState,
   pushToServerSheets,
+  saveSettingsToServerSheets,
 } from './services/serverSync';
+import { clearAuthToken, verifyStoredSession } from './services/authApi';
 import { Navbar } from './components/Navbar';
+import { LoginPage } from './components/LoginPage';
+import { LoadingOverlay } from './components/LoadingOverlay';
 import { DashboardSection } from './components/DashboardSection';
 import { AssetRegistrySection } from './components/AssetRegistrySection';
 import { QrScannerSection } from './components/QrScannerSection';
 import { AnnualAuditSection } from './components/AnnualAuditSection';
+import { AdminSettingsSection } from './components/AdminSettingsSection';
 import { GoogleSheetsSection } from './components/GoogleSheetsSection';
 import { AssetFormModal } from './components/AssetFormModal';
 import { AssetDetailDrawer } from './components/AssetDetailDrawer';
@@ -58,6 +67,7 @@ import { SyncConflictModal } from './components/SyncConflictModal';
 const STORAGE_ASSETS_KEY = 'klang_asset_items_v1';
 const STORAGE_TX_KEY = 'klang_asset_tx_v1';
 const STORAGE_SHEET_CONN_KEY = 'klang_sheet_connection_v1';
+const STORAGE_SETTINGS_KEY = 'klang_org_settings_v2';
 
 function loadStoredJson<T>(key: string, fallback: T): T {
   try {
@@ -71,6 +81,11 @@ function loadStoredJson<T>(key: string, fallback: T): T {
 
 export default function App() {
   const fiscalYear = getCurrentThaiFiscalYear();
+
+  // App Session Auth (Users stored on Google Sheets Users tab)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [assets, setAssets] = useState<Asset[]>(() =>
     loadStoredJson<Asset[]>(STORAGE_ASSETS_KEY, SEED_ASSETS)
@@ -78,13 +93,19 @@ export default function App() {
   const [transactions, setTransactions] = useState<AssetTransaction[]>(() =>
     loadStoredJson<AssetTransaction[]>(STORAGE_TX_KEY, SEED_TRANSACTIONS)
   );
+  const [orgSettings, setOrgSettings] = useState<OrganizationSettings>(() =>
+    loadStoredJson<OrganizationSettings>(STORAGE_SETTINGS_KEY, DEFAULT_ORG_SETTINGS)
+  );
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
 
-  // Google Auth & Sheets/Drive state (token is NEVER stored in storage; strictly in memory)
+  // Google Auth & Sheets/Drive state
   const [serverAutoMode, setServerAutoMode] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [hasAccessToken, setHasAccessToken] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [loadingMessage, setLoadingMessage] = useState<string | null>(null);
+  const [isBlockingLoad, setIsBlockingLoad] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [syncStatusMessage, setSyncStatusMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -101,14 +122,6 @@ export default function App() {
   const isSyncingRef = useRef(false);
   const lastFocusRefreshRef = useRef(0);
 
-  useEffect(() => {
-    connectionRef.current = connection;
-  }, [connection]);
-
-  useEffect(() => {
-    isSyncingRef.current = isSyncing;
-  }, [isSyncing]);
-
   // Modals / Drawers
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
@@ -119,6 +132,36 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const quotaWarnedRef = useRef(false);
 
+  const isAdmin = authUser?.role === 'admin';
+  const currentActorName = authUser?.name || user?.displayName || 'เจ้าหน้าที่ผู้ดูแลครุภัณฑ์';
+
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
+
+  useEffect(() => {
+    isSyncingRef.current = isSyncing;
+  }, [isSyncing]);
+
+  // Verify stored login session on startup
+  useEffect(() => {
+    let cancelled = false;
+    const checkSession = async () => {
+      try {
+        const verified = await verifyStoredSession();
+        if (!cancelled && verified) {
+          setAuthUser(verified);
+        }
+      } finally {
+        if (!cancelled) setCheckingAuth(false);
+      }
+    };
+    void checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_ASSETS_KEY, JSON.stringify(assets));
@@ -126,7 +169,7 @@ export default function App() {
       if (!quotaWarnedRef.current) {
         quotaWarnedRef.current = true;
         setToastMessage(
-          'พื้นที่เก็บข้อมูลในเบราว์เซอร์ใกล้เต็ม กรุณาซิงค์ขึ้น Google Sheets เพื่อย้ายรูปภาพไปเก็บใน Google Drive'
+          'พื้นที่เก็บข้อมูลในเบราว์เซอร์ใกล้เต็ม ระบบจะย้ายรูปภาพขึ้น Google Drive อัตโนมัติเมื่อซิงค์'
         );
       }
     }
@@ -136,14 +179,17 @@ export default function App() {
     try {
       window.localStorage.setItem(STORAGE_TX_KEY, JSON.stringify(transactions));
     } catch {
-      if (!quotaWarnedRef.current) {
-        quotaWarnedRef.current = true;
-        setToastMessage(
-          'พื้นที่เก็บข้อมูลในเบราว์เซอร์ใกล้เต็ม กรุณาซิงค์ขึ้น Google Sheets เพื่อย้ายรูปภาพไปเก็บใน Google Drive'
-        );
-      }
+      // ignore
     }
   }, [transactions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(orgSettings));
+    } catch {
+      // ignore
+    }
+  }, [orgSettings]);
 
   useEffect(() => {
     try {
@@ -170,10 +216,13 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Auto-connect to Vercel Service Account API (/api/sheets) if env vars are configured
+  // Auto-connect to Vercel Service Account API (/api/sheets) once authenticated
   useEffect(() => {
+    if (!authUser) return;
     let cancelled = false;
     const initServerConnection = async () => {
+      setLoadingMessage('กำลังโหลดข้อมูลครุภัณฑ์จาก Google Sheets...');
+      setIsBlockingLoad(true);
       try {
         const res = await fetchServerSheetsState(fiscalYear);
         if (cancelled || !res.configured || !res.spreadsheetId || !res.tabMapping) return;
@@ -181,7 +230,10 @@ export default function App() {
         setServerAutoMode(true);
         setAssets(res.assets ?? []);
         setTransactions(res.transactions ?? []);
-        setConnection({
+        if (res.settings) {
+          setOrgSettings(res.settings);
+        }
+        const nextConn: SpreadsheetConnection = {
           spreadsheetId: res.spreadsheetId,
           spreadsheetTitle: res.spreadsheetTitle || 'Google Spreadsheet',
           availableTabs: res.availableTabs ?? [],
@@ -191,7 +243,9 @@ export default function App() {
           lastSyncedFingerprint: res.fingerprint,
           driveFolderId: res.driveFolderId,
           driveFolderUrl: res.driveFolderUrl,
-        });
+        };
+        connectionRef.current = nextConn;
+        setConnection(nextConn);
 
         const createdNote =
           res.createdTabs && res.createdTabs.length > 0
@@ -200,14 +254,16 @@ export default function App() {
         setSyncStatusMessage(
           `เชื่อมต่ออัตโนมัติกับ "${res.spreadsheetTitle}" สำเร็จ (${(res.assets ?? []).length} ครุภัณฑ์ · Rev #${res.revision ?? 0})${createdNote}`
         );
-        if (createdNote) {
-          showToast(`สร้างตารางบน Google Sheets อัตโนมัติเรียบร้อยแล้ว${createdNote}`);
-        }
       } catch (err) {
         if (!cancelled) {
           setSyncError(
             err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Sheets อัตโนมัติได้'
           );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsBlockingLoad(false);
+          setLoadingMessage(null);
         }
       }
     };
@@ -216,11 +272,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [fiscalYear]);
+  }, [authUser, fiscalYear]);
 
-  // Auto-refresh from Google Sheets when returning to this browser tab (e.g. PC after editing on phone)
+  // Auto-refresh from Google Sheets when returning to this browser tab
   useEffect(() => {
-    if (!serverAutoMode) return;
+    if (!serverAutoMode || !authUser) return;
 
     const handleVisibilityOrFocus = async () => {
       if (document.visibilityState === 'hidden') return;
@@ -240,6 +296,7 @@ export default function App() {
         if (changed) {
           setAssets(res.assets ?? []);
           setTransactions(res.transactions ?? []);
+          if (res.settings) setOrgSettings(res.settings);
           setConnection((prev) =>
             prev
               ? {
@@ -268,7 +325,7 @@ export default function App() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [serverAutoMode, fiscalYear, isFormOpen, syncConflict]);
+  }, [serverAutoMode, authUser, fiscalYear, isFormOpen, syncConflict]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -281,8 +338,25 @@ export default function App() {
   const selectedAsset = assets.find((a) => a.id === selectedAssetId) || null;
 
   const handleNavigate = (view: AppView) => {
+    if (view === 'settings' && !isAdmin) return;
     setActiveView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAppLogout = () => {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'ยืนยันการออกจากระบบ',
+      description: 'คุณต้องการออกจากระบบจัดการครุภัณฑ์ในอุปกรณ์นี้ใช่หรือไม่?',
+      details: [`ผู้ใช้งาน: ${authUser?.name || ''} (${authUser?.email || ''})`],
+      confirmLabel: 'ออกจากระบบ',
+      variant: 'navy',
+      onConfirm: () => {
+        clearAuthToken();
+        setAuthUser(null);
+        setActiveView('dashboard');
+      },
+    });
   };
 
   const handleApiError = (err: unknown, fallbackMessage: string) => {
@@ -292,25 +366,17 @@ export default function App() {
       showToast(err.message);
       return;
     }
-    setSyncError(err instanceof Error ? err.message : fallbackMessage);
+    const msg = err instanceof Error ? err.message : fallbackMessage;
+    setSyncError(msg);
+    showToast(msg);
   };
 
-  /**
-   * Uploads any local Base64 Data URL photos in assets/transactions to Google Drive
-   * (`KlangAsset_Photos` folder) and replaces them with lightweight Drive URLs.
-   */
   const uploadPendingPhotosToDrive = async (
     targetAssets: Asset[],
     targetTransactions: AssetTransaction[],
     token: string,
     existingFolderId?: string
-  ): Promise<{
-    assets: Asset[];
-    transactions: AssetTransaction[];
-    folderId?: string;
-    folderUrl?: string;
-    uploadedCount: number;
-  }> => {
+  ) => {
     const hasPendingAssetPhotos = targetAssets.some((a) => isDataImageUrl(a.photoUrl));
     const hasPendingTxPhotos = targetTransactions.some((t) => isDataImageUrl(t.photoUrl));
 
@@ -370,7 +436,27 @@ export default function App() {
     };
   };
 
-  // --- Google Auth Handlers ---
+  // --- Admin Settings (Categories & Departments) ---
+  const handleSaveOrgSettings = async (next: OrganizationSettings) => {
+    setOrgSettings(next);
+    if (!serverAutoMode) {
+      showToast('บันทึกการตั้งค่าหมวดหมู่/หน่วยงานเรียบร้อยแล้ว');
+      return;
+    }
+    setIsSavingSettings(true);
+    setLoadingMessage('กำลังบันทึกหมวดหมู่และหน่วยงานลง Google Sheets...');
+    try {
+      await saveSettingsToServerSheets(next, fiscalYear);
+      showToast('บันทึกการตั้งค่าลง Google Sheets เรียบร้อยแล้ว');
+    } catch (err) {
+      handleApiError(err, 'ไม่สามารถบันทึกการตั้งค่าลง Google Sheets ได้');
+    } finally {
+      setIsSavingSettings(false);
+      setLoadingMessage(null);
+    }
+  };
+
+  // --- Google OAuth Fallback Handlers (when Service Account is not configured) ---
   const handleGoogleSignIn = async () => {
     setIsLoggingIn(true);
     setAuthError(null);
@@ -397,39 +483,33 @@ export default function App() {
     showToast('ออกจากระบบ Google เรียบร้อยแล้ว');
   };
 
-  // --- Clear Demo Data (Production Reset) ---
   const handleClearDemoDataRequest = () => {
     setConfirmDialog({
       isOpen: true,
       title: 'ยืนยันการล้างข้อมูลตัวอย่างในเครื่อง',
       description:
-        'ระบบจะล้างรายการครุภัณฑ์และประวัติตัวอย่างทั้งหมดในเบราว์เซอร์นี้ เพื่อให้คุณเริ่มลงทะเบียนครุภัณฑ์จริงหรือดึงข้อมูลจาก Google Sheets ได้สะอาด (ไม่กระทบข้อมูลบน Google Sheets)',
-      details: [
-        `ข้อมูลที่จะถูกล้างในเครื่อง: ${assets.length} ครุภัณฑ์ · ${transactions.length} ประวัติ`,
-      ],
+        'ระบบจะล้างรายการครุภัณฑ์และประวัติตัวอย่างทั้งหมดในเบราว์เซอร์นี้ (ไม่กระทบข้อมูลบน Google Sheets)',
+      details: [`ข้อมูลที่จะถูกล้างในเครื่อง: ${assets.length} ครุภัณฑ์ · ${transactions.length} ประวัติ`],
       confirmLabel: 'ยืนยันล้างข้อมูลในเครื่อง',
       variant: 'danger',
       onConfirm: () => {
         setAssets([]);
         setTransactions([]);
         setSelectedAssetId(null);
-        showToast('ล้างข้อมูลตัวอย่างในเครื่องเรียบร้อยแล้ว พร้อมใช้งานจริง');
+        showToast('ล้างข้อมูลตัวอย่างในเครื่องเรียบร้อยแล้ว');
       },
     });
   };
 
-  // --- Google Sheets + Drive Operations (ALL writes guarded by ConfirmDialog + Overwrite Protection) ---
   const handleCreateNewSheetRequest = (title: string) => {
     setConfirmDialog({
       isOpen: true,
       title: 'ยืนยันการสร้างสเปรดชีตใหม่บน Google Sheets',
       description:
-        'ระบบจะสร้างไฟล์ Google Sheets ใหม่ในบัญชี Google ของคุณ พร้อมโฟลเดอร์เก็บรูปภาพ KlangAsset_Photos บน Google Drive และเปิดใช้งานระบบป้องกันการเขียนทับอัตโนมัติ',
+        'ระบบจะสร้างไฟล์ Google Sheets ใหม่ในบัญชี Google ของคุณ พร้อมโฟลเดอร์เก็บรูปภาพ KlangAsset_Photos บน Google Drive',
       details: [
         `ชื่อไฟล์: ${title}`,
-        `แท็บที่จะสร้าง: Assets, Transactions, AnnualAudit_${fiscalYear}, ${SYNC_META_TAB} (ซ่อน)`,
-        `โฟลเดอร์รูปภาพบน Drive: KlangAsset_Photos`,
-        `จำนวนข้อมูลตั้งต้น: ${assets.length} ครุภัณฑ์ · ${transactions.length} ประวัติ`,
+        `แท็บที่จะสร้าง: Assets, Transactions, AnnualAudit_${fiscalYear}, ${SYNC_META_TAB}`,
       ],
       confirmLabel: 'ยืนยันสร้างและเขียนข้อมูล',
       variant: 'navy',
@@ -437,12 +517,11 @@ export default function App() {
         const token = await getAccessToken();
         if (!token) {
           setHasAccessToken(false);
-          setSyncError('กรุณาลงชื่อเข้าใช้ Google ใหม่อีกครั้งเพื่อรับสิทธิ์เข้าถึง');
+          setSyncError('กรุณาลงชื่อเข้าใช้ Google ใหม่อีกครั้ง');
           return;
         }
         setIsSyncing(true);
-        setSyncError(null);
-        setSyncStatusMessage(null);
+        setLoadingMessage('กำลังสร้าง Google Sheets และโฟลเดอร์รูปภาพบน Drive...');
         try {
           const driveFolder = await ensureDrivePhotoFolder(token, connection?.driveFolderId);
           const photoSync = await uploadPendingPhotosToDrive(
@@ -451,7 +530,6 @@ export default function App() {
             token,
             driveFolder.folderId
           );
-
           const { metadata, tabMapping } = await createAssetSpreadsheet(title, fiscalYear, token);
           const pushResult = await pushToGoogleSheets(
             metadata.spreadsheetId,
@@ -462,16 +540,14 @@ export default function App() {
             token,
             {
               nextRevision: 1,
-              updatedBy: user?.displayName || user?.email || 'ผู้ดูแลระบบคลัง',
+              updatedBy: currentActorName,
               driveFolderId: driveFolder.folderId,
             }
           );
-
           if (photoSync.uploadedCount > 0) {
             setAssets(photoSync.assets);
             setTransactions(photoSync.transactions);
           }
-
           setConnection({
             spreadsheetId: metadata.spreadsheetId,
             spreadsheetTitle: metadata.title,
@@ -483,15 +559,12 @@ export default function App() {
             driveFolderId: driveFolder.folderId,
             driveFolderUrl: driveFolder.folderUrl,
           });
-          setSyncStatusMessage(
-            `สร้างและซิงค์ไฟล์ "${metadata.title}" สำเร็จ (Rev #${pushResult.revision}${
-              photoSync.uploadedCount > 0 ? ` · อัปโหลดรูปขึ้น Drive ${photoSync.uploadedCount} รูป` : ''
-            })`
-          );
+          setSyncStatusMessage(`สร้างและซิงค์ไฟล์ "${metadata.title}" สำเร็จ`);
         } catch (err) {
           handleApiError(err, 'เกิดข้อผิดพลาดในการสร้างสเปรดชีต');
         } finally {
           setIsSyncing(false);
+          setLoadingMessage(null);
         }
       },
     });
@@ -505,61 +578,50 @@ export default function App() {
       return;
     }
     setIsSyncing(true);
-    setSyncError(null);
-    setSyncStatusMessage(null);
+    setLoadingMessage('กำลังเชื่อมต่อ Google Sheets...');
     try {
       const metadata = await getSpreadsheetMetadata(spreadsheetId, token);
       const visibleTabs = metadata.sheetTitles.filter((t) => t !== SYNC_META_TAB);
-      const defaultAssetsTab =
-        visibleTabs.find((t) => t.toLowerCase() === 'assets') || visibleTabs[0] || 'Assets';
-      const defaultTxTab =
-        visibleTabs.find((t) => t.toLowerCase() === 'transactions') || 'Transactions';
-      const defaultAuditTab =
-        visibleTabs.find((t) => t.toLowerCase().includes('audit')) || `AnnualAudit_${fiscalYear}`;
-
       setConnection({
         spreadsheetId: metadata.spreadsheetId,
         spreadsheetTitle: metadata.title,
         availableTabs: metadata.sheetTitles,
         tabMapping: {
-          assetsTab: defaultAssetsTab,
-          transactionsTab: defaultTxTab,
-          auditTab: defaultAuditTab,
+          assetsTab: visibleTabs.find((t) => t.toLowerCase() === 'assets') || visibleTabs[0] || 'Assets',
+          transactionsTab: visibleTabs.find((t) => t.toLowerCase() === 'transactions') || 'Transactions',
+          auditTab: visibleTabs.find((t) => t.toLowerCase().includes('audit')) || `AnnualAudit_${fiscalYear}`,
         },
         lastSyncedAt: null,
-        lastSyncedRevision: undefined,
-        lastSyncedFingerprint: undefined,
       });
-      setSyncStatusMessage(
-        `เชื่อมต่อไฟล์ "${metadata.title}" สำเร็จ พบ ${visibleTabs.length} แท็บ แนะนำให้กด "ดึงข้อมูลล่าสุดจาก Sheets" ก่อนเริ่มแก้ไข`
-      );
+      setSyncStatusMessage(`เชื่อมต่อไฟล์ "${metadata.title}" สำเร็จ`);
     } catch (err) {
-      handleApiError(
-        err,
-        'ไม่สามารถอ่านข้อมูลไฟล์ Google Sheets นี้ได้ กรุณาตรวจสอบสิทธิ์การเข้าถึงและ ID'
-      );
+      handleApiError(err, 'ไม่สามารถอ่านข้อมูลไฟล์ Google Sheets นี้ได้');
     } finally {
       setIsSyncing(false);
+      setLoadingMessage(null);
     }
   };
 
   const handlePullFromSheet = async () => {
     if (!connection) return;
-    if (serverAutoMode) {
-      setIsSyncing(true);
-      setSyncError(null);
-      setSyncStatusMessage(null);
-      try {
+    setIsSyncing(true);
+    setLoadingMessage('กำลังดึงข้อมูลล่าสุดจาก Google Sheets...');
+    setSyncError(null);
+    setSyncStatusMessage(null);
+    try {
+      if (serverAutoMode) {
         const res = await fetchServerSheetsState(fiscalYear);
         if (res.configured && res.spreadsheetId && res.tabMapping) {
           setAssets(res.assets ?? []);
           setTransactions(res.transactions ?? []);
+          if (res.settings) setOrgSettings(res.settings);
           setConnection((prev) =>
             prev
               ? {
                   ...prev,
                   spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
                   availableTabs: res.availableTabs ?? prev.availableTabs,
+                  tabMapping: res.tabMapping ?? prev.tabMapping,
                   lastSyncedAt: new Date().toISOString(),
                   lastSyncedRevision: res.revision ?? 0,
                   lastSyncedFingerprint: res.fingerprint,
@@ -573,25 +635,15 @@ export default function App() {
           );
           showToast(`ดึงข้อมูลล่าสุดจาก Google Sheets เรียบร้อยแล้ว (${(res.assets ?? []).length} รายการ)`);
         }
-      } catch (err) {
-        handleApiError(err, 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้');
-      } finally {
-        setIsSyncing(false);
+        return;
       }
-      return;
-    }
 
-    const token = await getAccessToken();
-    if (!token) {
-      setHasAccessToken(false);
-      setSyncError('กรุณาลงชื่อเข้าใช้ Google ใหม่อีกครั้ง');
-      return;
-    }
-
-    setIsSyncing(true);
-    setSyncError(null);
-    setSyncStatusMessage(null);
-    try {
+      const token = await getAccessToken();
+      if (!token) {
+        setHasAccessToken(false);
+        setSyncError('กรุณาลงชื่อเข้าใช้ Google ใหม่อีกครั้ง');
+        return;
+      }
       const pulled = await pullFromGoogleSheets(
         connection.spreadsheetId,
         connection.tabMapping,
@@ -599,7 +651,6 @@ export default function App() {
         token,
         connection.availableTabs
       );
-
       setAssets(pulled.assets);
       setTransactions(pulled.transactions);
       setConnection((prev) =>
@@ -616,14 +667,12 @@ export default function App() {
             }
           : prev
       );
-      setSyncStatusMessage(
-        `ดึงข้อมูลจาก Google Sheets สำเร็จ (${pulled.assets.length} ครุภัณฑ์ · ${pulled.transactions.length} ประวัติ · Rev #${pulled.revision})`
-      );
       showToast(`ดึงข้อมูลล่าสุดจาก Google Sheets เรียบร้อยแล้ว (${pulled.assets.length} รายการ)`);
     } catch (err) {
       handleApiError(err, 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้');
     } finally {
       setIsSyncing(false);
+      setLoadingMessage(null);
     }
   };
 
@@ -643,6 +692,7 @@ export default function App() {
     }
 
     setIsSyncing(true);
+    setLoadingMessage('กำลังซิงค์ข้อมูลและอัปโหลดภาพขึ้น Google Drive...');
     setSyncError(null);
     setSyncStatusMessage(null);
     try {
@@ -652,14 +702,12 @@ export default function App() {
         connection.tabMapping,
         token
       );
-
       const photoSync = await uploadPendingPhotosToDrive(
         targetAssets,
         targetTransactions,
         token,
         remoteDriveFolderId || connection.driveFolderId
       );
-
       const pushResult = await pushToGoogleSheets(
         connection.spreadsheetId,
         connection.tabMapping,
@@ -669,12 +717,11 @@ export default function App() {
         token,
         {
           nextRevision,
-          updatedBy: user?.displayName || user?.email || 'ผู้ดูแลระบบคลัง',
+          updatedBy: currentActorName,
           driveFolderId: photoSync.folderId,
           previousRowCounts,
         }
       );
-
       setAssets(photoSync.assets);
       setTransactions(photoSync.transactions);
       setConnection((prev) =>
@@ -690,18 +737,12 @@ export default function App() {
             }
           : prev
       );
-      const photoNote =
-        photoSync.uploadedCount > 0
-          ? ` · อัปโหลดรูปขึ้น Drive ${photoSync.uploadedCount} รูป`
-          : '';
-      setSyncStatusMessage(
-        `อัปเดตข้อมูลลง "${connection.spreadsheetTitle}" สำเร็จ (${photoSync.assets.length} ครุภัณฑ์ · Rev #${pushResult.revision}${photoNote})`
-      );
-      showToast(`ซิงค์ข้อมูลขึ้น Google Sheets สำเร็จ (Rev #${pushResult.revision}${photoNote})`);
+      showToast(`ซิงค์ข้อมูลขึ้น Google Sheets สำเร็จ (Rev #${pushResult.revision})`);
     } catch (err) {
       handleApiError(err, 'ไม่สามารถเขียนข้อมูลลง Google Sheets ได้');
     } finally {
       setIsSyncing(false);
+      setLoadingMessage(null);
     }
   };
 
@@ -712,19 +753,29 @@ export default function App() {
   ) => {
     const activeConn = connectionRef.current;
     if (!activeConn) return;
+    const hasPendingPhoto =
+      targetAssets.some((a) => isDataImageUrl(a.photoUrl)) ||
+      targetTransactions.some((t) => isDataImageUrl(t.photoUrl));
+
     setIsSyncing(true);
     isSyncingRef.current = true;
+    setLoadingMessage(
+      hasPendingPhoto
+        ? 'กำลังอัปโหลดรูปภาพขึ้น Google Drive และซิงค์ข้อมูล...'
+        : 'กำลังซิงค์ข้อมูลขึ้น Google Sheets...'
+    );
     setSyncError(null);
     setSyncStatusMessage(null);
     try {
       const result = await pushToServerSheets({
         assets: targetAssets,
         transactions: targetTransactions,
+        settings: orgSettings,
         fiscalYear,
         tabMapping: activeConn.tabMapping,
         baseRevision: options?.baseRevision ?? activeConn.lastSyncedRevision,
         baseFingerprint: options?.baseFingerprint ?? activeConn.lastSyncedFingerprint,
-        updatedBy: user?.displayName || user?.email || 'เจ้าหน้าที่คลังกลาง',
+        updatedBy: currentActorName,
         forceOverwrite: options?.forceOverwrite,
       });
 
@@ -762,6 +813,7 @@ export default function App() {
     } finally {
       setIsSyncing(false);
       isSyncingRef.current = false;
+      setLoadingMessage(null);
     }
   };
 
@@ -774,10 +826,6 @@ export default function App() {
       return;
     }
 
-    const pendingPhotoCount =
-      targetAssets.filter((a) => isDataImageUrl(a.photoUrl)).length +
-      targetTransactions.filter((t) => isDataImageUrl(t.photoUrl)).length;
-
     setConfirmDialog({
       isOpen: true,
       title: 'ยืนยันการซิงค์ข้อมูลขึ้น Google Sheets',
@@ -785,11 +833,7 @@ export default function App() {
         'ระบบจะตรวจสอบเวอร์ชันล่าสุดบน Google Sheets ก่อนเขียนทุกครั้งเพื่อป้องกันการเขียนทับข้อมูลของผู้อื่น และอัปโหลดรูปภาพใหม่ขึ้น Google Drive อัตโนมัติ',
       details: [
         `สเปรดชีต: ${connection.spreadsheetTitle}`,
-        `แท็บเป้าหมาย: ${connection.tabMapping.assetsTab}, ${connection.tabMapping.transactionsTab}, ${connection.tabMapping.auditTab}`,
         `ข้อมูลที่จะซิงค์: ${targetAssets.length} ครุภัณฑ์ · ${targetTransactions.length} ประวัติ`,
-        pendingPhotoCount > 0
-          ? `รูปภาพรออัปโหลดขึ้น Google Drive: ${pendingPhotoCount} รูป`
-          : 'รูปภาพทั้งหมดพร้อมใช้งานแล้ว',
       ],
       confirmLabel: 'ตรวจสอบและซิงค์ข้อมูล',
       variant: 'navy',
@@ -798,7 +842,6 @@ export default function App() {
           await executeServerPush(targetAssets, targetTransactions);
           return;
         }
-
         const token = await getAccessToken();
         if (!token) {
           setHasAccessToken(false);
@@ -806,10 +849,7 @@ export default function App() {
           return;
         }
         setIsSyncing(true);
-        setSyncError(null);
-        setSyncStatusMessage(null);
         try {
-          // Pre-flight Overwrite Protection check
           const remote = await pullFromGoogleSheets(
             connection.spreadsheetId,
             connection.tabMapping,
@@ -817,14 +857,12 @@ export default function App() {
             token,
             connection.availableTabs
           );
-
           const rowCounts = {
             assets: remote.remoteAssetRowCount,
             transactions: remote.remoteTxRowCount,
             audit: remote.remoteAuditRowCount,
           };
           pendingRowCountsRef.current = rowCounts;
-
           const baseRev = connection.lastSyncedRevision;
           const baseFp = connection.lastSyncedFingerprint;
           const remoteHasData = remote.assets.length > 0 || remote.transactions.length > 0;
@@ -832,7 +870,6 @@ export default function App() {
             (baseRev === undefined && remoteHasData) ||
             (baseRev !== undefined && remote.revision > baseRev) ||
             (baseFp !== undefined && remote.fingerprint !== baseFp);
-
           if (hasConflict) {
             setIsSyncing(false);
             setSyncConflict({
@@ -850,7 +887,6 @@ export default function App() {
             });
             return;
           }
-
           await executePush(
             targetAssets,
             targetTransactions,
@@ -907,9 +943,6 @@ export default function App() {
           }
         : prev
     );
-    setSyncStatusMessage(
-      `ดึงข้อมูลล่าสุดจาก Google Sheets เรียบร้อยแล้ว (${syncConflict.remoteAssetCount} ครุภัณฑ์ · Rev #${syncConflict.remoteRevision})`
-    );
     showToast('ดึงข้อมูลชุดล่าสุดจาก Google Sheets ลงเครื่องแล้ว');
   };
 
@@ -931,8 +964,8 @@ export default function App() {
     );
   };
 
-  // --- Local State Mutations (Create / Edit / Delete / Check-in-out / Audit + Auto-Sync) ---
-  const handleSaveAsset = (input: AssetFormInput, editingId?: string) => {
+  // --- Mutations with Mandatory Confirm Popup on Edit & Type-Code Confirm on Delete ---
+  const commitSaveAsset = (input: AssetFormInput, editingId?: string) => {
     const now = new Date().toISOString();
 
     if (editingId) {
@@ -951,7 +984,7 @@ export default function App() {
         assetCode: input.code,
         assetName: input.name,
         action: 'update',
-        actorName: user?.displayName || 'ผู้ดูแลระบบคลัง',
+        actorName: currentActorName,
         department: input.department,
         location: input.location,
         condition: input.condition,
@@ -961,84 +994,111 @@ export default function App() {
       const updatedTransactions = [newTx, ...transactions];
       setAssets(updatedAssets);
       setTransactions(updatedTransactions);
-      showToast(
-        serverAutoMode
-          ? `บันทึก ${input.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
-          : `บันทึกการแก้ไข ${input.code} เรียบร้อยแล้ว`
-      );
+      setIsFormOpen(false);
+      setEditingAsset(null);
       if (serverAutoMode) {
         void executeServerPush(updatedAssets, updatedTransactions);
+      } else {
+        showToast(`บันทึกการแก้ไข ${input.code} เรียบร้อยแล้ว`);
       }
-    } else {
-      const newId = `asset-${Date.now()}`;
-      const newAsset: Asset = {
-        id: newId,
-        ...input,
-        lastUpdated: now,
-        auditYear: fiscalYear,
-        auditStatus: 'pending',
-        auditDate: '',
-        auditBy: '',
-        auditNote: '',
-      };
-      const newTx: AssetTransaction = {
-        id: `tx-${Date.now()}`,
-        assetId: newId,
-        assetCode: input.code,
-        assetName: input.name,
-        action: 'register',
-        actorName: user?.displayName || 'ผู้ดูแลระบบคลัง',
-        department: input.department,
-        location: input.location,
-        condition: input.condition,
-        note: 'ลงทะเบียนครุภัณฑ์ใหม่เข้าคลังกลาง',
-        timestamp: now,
-      };
-      const updatedAssets = [newAsset, ...assets];
-      const updatedTransactions = [newTx, ...transactions];
-      setAssets(updatedAssets);
-      setTransactions(updatedTransactions);
-      showToast(
-        serverAutoMode
-          ? `ลงทะเบียน ${input.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
-          : `ลงทะเบียนครุภัณฑ์ ${input.code} สำเร็จ`
-      );
-      if (serverAutoMode) {
-        void executeServerPush(updatedAssets, updatedTransactions);
-      }
+      return;
     }
 
+    const newId = `asset-${Date.now()}`;
+    const newAsset: Asset = {
+      id: newId,
+      ...input,
+      lastUpdated: now,
+      auditYear: fiscalYear,
+      auditStatus: 'pending',
+      auditDate: '',
+      auditBy: '',
+      auditNote: '',
+    };
+    const newTx: AssetTransaction = {
+      id: `tx-${Date.now()}`,
+      assetId: newId,
+      assetCode: input.code,
+      assetName: input.name,
+      action: 'register',
+      actorName: currentActorName,
+      department: input.department,
+      location: input.location,
+      condition: input.condition,
+      note: 'ลงทะเบียนครุภัณฑ์ใหม่ภายในหน่วยงาน',
+      timestamp: now,
+    };
+    const updatedAssets = [newAsset, ...assets];
+    const updatedTransactions = [newTx, ...transactions];
+    setAssets(updatedAssets);
+    setTransactions(updatedTransactions);
     setIsFormOpen(false);
     setEditingAsset(null);
+    if (serverAutoMode) {
+      void executeServerPush(updatedAssets, updatedTransactions);
+    } else {
+      showToast(`ลงทะเบียนครุภัณฑ์ ${input.code} สำเร็จ`);
+    }
+  };
+
+  const handleSaveAsset = (input: AssetFormInput, editingId?: string) => {
+    if (editingId) {
+      // Mandatory confirm popup before applying any edit
+      setConfirmDialog({
+        isOpen: true,
+        title: `ยืนยันการแก้ไขครุภัณฑ์ ${input.code}`,
+        description:
+          'กรุณาตรวจสอบรายละเอียดที่แก้ไขก่อนยืนยัน ระบบจะบันทึกประวัติและซิงค์ขึ้น Google Sheets ทันที',
+        details: [
+          `รหัสครุภัณฑ์: ${input.code}`,
+          `ชื่อรายการ: ${input.name}`,
+          `หน่วยงานรับผิดชอบ: ${input.department}`,
+          `สถานที่จัดเก็บ: ${input.location}`,
+          `สถานะ: ${STATUS_LABELS[input.status]}`,
+        ],
+        confirmLabel: 'ยืนยันบันทึกการแก้ไข',
+        variant: 'navy',
+        onConfirm: () => {
+          commitSaveAsset(input, editingId);
+        },
+      });
+      return;
+    }
+
+    commitSaveAsset(input);
   };
 
   const handleDeleteAssetRequest = (asset: Asset) => {
+    if (!isAdmin) {
+      showToast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบครุภัณฑ์ได้');
+      return;
+    }
+
     setConfirmDialog({
       isOpen: true,
       title: `ยืนยันการลบครุภัณฑ์ ${asset.code}`,
-      description: serverAutoMode
-        ? 'รายการครุภัณฑ์นี้จะถูกลบออกจากทะเบียนและซิงค์อัปเดตลง Google Sheets อัตโนมัติทันที'
-        : 'รายการครุภัณฑ์นี้จะถูกลบออกจากทะเบียนในแอปพลิเคชัน หากเชื่อมต่อ Google Sheets อยู่ กรุณากดซิงค์ข้อมูลหลังจากลบเพื่ออัปเดตบนชีตด้วย',
+      description:
+        'การลบครุภัณฑ์ไม่สามารถย้อนกลับได้ ระบบจะลบออกจากทะเบียนและซิงค์อัปเดตลง Google Sheets ทันที กรุณาพิมพ์เลขครุภัณฑ์เพื่อยืนยัน',
       details: [
         `รหัสครุภัณฑ์: ${asset.code}`,
         `ชื่อรายการ: ${asset.name}`,
         `หมายเลขซีเรียล: ${asset.serialNumber}`,
+        `หน่วยงาน: ${asset.department}`,
       ],
-      confirmLabel: 'ยืนยันลบครุภัณฑ์',
+      confirmLabel: 'ยืนยันลบครุภัณฑ์ถาวร',
       variant: 'danger',
-      onConfirm: () => {
+      requireConfirmText: asset.code,
+      requireConfirmLabel: `กรุณาพิมพ์เลขครุภัณฑ์ "${asset.code}" เพื่อยืนยันการลบ:`,
+      onConfirm: async () => {
         const nextAssets = assets.filter((item) => item.id !== asset.id);
         setAssets(nextAssets);
         if (selectedAssetId === asset.id) {
           setSelectedAssetId(null);
         }
-        showToast(
-          serverAutoMode
-            ? `ลบ ${asset.code} แล้ว กำลังซิงค์ลง Google Sheets...`
-            : `ลบครุภัณฑ์ ${asset.code} ออกจากทะเบียนแล้ว`
-        );
         if (serverAutoMode) {
-          void executeServerPush(nextAssets, transactions);
+          await executeServerPush(nextAssets, transactions);
+        } else {
+          showToast(`ลบครุภัณฑ์ ${asset.code} ออกจากทะเบียนแล้ว`);
         }
       },
     });
@@ -1049,13 +1109,10 @@ export default function App() {
     setAssets(result.assets);
     setTransactions(result.transactions);
     if (result.updatedAsset) {
-      showToast(
-        serverAutoMode
-          ? `อัปเดต ${result.updatedAsset.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
-          : `อัปเดตสถานะ ${result.updatedAsset.code} เรียบร้อยแล้ว`
-      );
       if (serverAutoMode) {
         void executeServerPush(result.assets, result.transactions);
+      } else {
+        showToast(`อัปเดตสถานะ ${result.updatedAsset.code} เรียบร้อยแล้ว`);
       }
     }
   };
@@ -1088,12 +1145,27 @@ export default function App() {
     handleNavigate('scanner');
   };
 
+  // --- Auth Gate Render ---
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-white">
+        <LoadingOverlay visible blocking message="กำลังตรวจสอบสิทธิ์การเข้าใช้งาน..." />
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <LoginPage onLoginSuccess={(loggedInUser) => setAuthUser(loggedInUser)} />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-white text-[var(--foreground)]">
       <Navbar
         activeView={activeView}
         onSelectView={handleNavigate}
         onQuickCheckIn={() => handleNavigate('scanner')}
+        currentUser={authUser}
+        onLogout={handleAppLogout}
         serverAutoMode={serverAutoMode}
         isSyncing={isSyncing}
         onRefreshSync={handlePullFromSheet}
@@ -1123,6 +1195,7 @@ export default function App() {
           <DashboardSection
             assets={assets}
             transactions={transactions}
+            categories={orgSettings.categories}
             fiscalYear={fiscalYear}
             connection={connection}
             onNavigate={handleNavigate}
@@ -1138,6 +1211,7 @@ export default function App() {
         {activeView === 'registry' && (
           <AssetRegistrySection
             assets={assets}
+            categories={orgSettings.categories}
             onAddAsset={() => {
               setEditingAsset(null);
               setIsFormOpen(true);
@@ -1162,11 +1236,23 @@ export default function App() {
           <AnnualAuditSection
             assets={assets}
             fiscalYear={fiscalYear}
-            defaultInspectorName={user?.displayName || ''}
+            defaultInspectorName={authUser.name}
             onUpdateAudit={handleUpdateAnnualAudit}
             onJumpToQrAudit={handleOpenQuickCheckInOut}
             onSyncAuditToSheets={() => handlePushToSheetRequest()}
             isSheetsConnected={Boolean(connection && (serverAutoMode || hasAccessToken))}
+          />
+        )}
+
+        {activeView === 'settings' && isAdmin && (
+          <AdminSettingsSection
+            currentUser={authUser}
+            assets={assets}
+            settings={orgSettings}
+            isSavingSettings={isSavingSettings}
+            onSaveSettings={handleSaveOrgSettings}
+            onRequestConfirm={(dialog) => setConfirmDialog(dialog)}
+            onNotify={showToast}
           />
         )}
 
@@ -1204,7 +1290,7 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="font-semibold text-[var(--foreground)]">KLANG ASSET</span>
             <span className="font-mono text-[11px]">
-              ระบบจัดการครุภัณฑ์ภายในหน่วยงาน · ปีงบประมาณ {fiscalYear}
+              ระบบจัดเก็บและตรวจนับครุภัณฑ์ภายในหน่วยงาน · ปีงบประมาณ {fiscalYear}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-4 font-mono text-[11px]">
@@ -1229,22 +1315,33 @@ export default function App() {
             >
               ตรวจประจำปี
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleNavigate('settings')}
+                className="hover:text-[var(--primary)]"
+              >
+                ตั้งค่าระบบ
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleNavigate('sheets')}
               className="hover:text-[var(--primary)]"
             >
-              Google Sheets
+              ฐานข้อมูล Sheets
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Modals & Drawers */}
+      {/* Modals, Drawers & Loading Feedback */}
       <AssetFormModal
         isOpen={isFormOpen}
         editingAsset={editingAsset}
         existingAssets={assets}
+        categories={orgSettings.categories}
+        departments={orgSettings.departments}
         onClose={() => {
           setIsFormOpen(false);
           setEditingAsset(null);
@@ -1255,6 +1352,8 @@ export default function App() {
       <AssetDetailDrawer
         asset={selectedAsset}
         transactions={transactions}
+        categories={orgSettings.categories}
+        canDelete={isAdmin}
         onClose={() => setSelectedAssetId(null)}
         onEdit={(asset) => {
           setSelectedAssetId(null);
@@ -1266,7 +1365,11 @@ export default function App() {
         onOpenCheckInOut={handleOpenQuickCheckInOut}
       />
 
-      <QrLabelModal asset={qrAsset} onClose={() => setQrAsset(null)} />
+      <QrLabelModal
+        asset={qrAsset}
+        categories={orgSettings.categories}
+        onClose={() => setQrAsset(null)}
+      />
 
       <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
 
@@ -1276,6 +1379,12 @@ export default function App() {
         onSmartMerge={handleResolveConflictSmartMerge}
         onPullRemote={handleResolveConflictPullRemote}
         onForceOverwrite={handleResolveConflictForceOverwrite}
+      />
+
+      <LoadingOverlay
+        visible={Boolean(loadingMessage) || isSyncing || isSavingSettings}
+        message={loadingMessage || 'กำลังซิงค์ข้อมูลกับ Google Sheets...'}
+        blocking={isBlockingLoad}
       />
     </div>
   );

@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { Plus, QrCode, ScanLine, Search } from 'lucide-react';
-import { Asset, AssetCategory, AssetStatus } from '../types/asset';
+import { Asset, AssetCategory, AssetStatus, CategoryOption } from '../types/asset';
 import {
   AUDIT_STATUS_LABELS,
-  CATEGORY_LABELS,
   CONDITION_LABELS,
+  DEFAULT_CATEGORIES,
   STATUS_LABELS,
   filterAssets,
   formatThaiDateTime,
+  getCategoryLabel,
 } from '../utils/assetLogic';
 
 interface AssetRegistrySectionProps {
   assets: Asset[];
+  categories?: CategoryOption[];
   onAddAsset: () => void;
   onSelectAsset: (asset: Asset) => void;
   onShowQr: (asset: Asset) => void;
@@ -20,6 +22,7 @@ interface AssetRegistrySectionProps {
 
 export function AssetRegistrySection({
   assets,
+  categories = DEFAULT_CATEGORIES,
   onAddAsset,
   onSelectAsset,
   onShowQr,
@@ -50,7 +53,7 @@ export function AssetRegistrySection({
         <div className="mx-auto max-w-[1240px] grid grid-cols-1 md:grid-cols-12">
           <div className="md:col-span-4 md:border-r border-[var(--border)] px-6 md:px-10 py-9">
             <span className="text-[12px] font-medium text-[var(--muted-foreground)] block">
-              <span className="font-mono tracking-[0.1em] mr-1.5">03 /</span>ทะเบียนครุภัณฑ์กลาง
+              <span className="font-mono tracking-[0.1em] mr-1.5">03 /</span>ทะเบียนครุภัณฑ์หน่วยงาน
             </span>
             <p className="tabular-nums text-[13px] font-medium text-[var(--foreground)] mt-2.5">
               แสดง {filtered.length} จาก {assets.length} รายการ
@@ -116,9 +119,9 @@ export function AssetRegistrySection({
               className="h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[13px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
             >
               <option value="all">ทุกหมวดหมู่</option>
-              {(Object.keys(CATEGORY_LABELS) as AssetCategory[]).map((key) => (
-                <option key={key} value={key}>
-                  {CATEGORY_LABELS[key]}
+              {categories.map((cat) => (
+                <option key={cat.key} value={cat.key}>
+                  {cat.label}
                 </option>
               ))}
             </select>
@@ -192,7 +195,7 @@ export function AssetRegistrySection({
                     {asset.code}
                   </button>
                   <span className="text-[12px] text-[var(--muted-foreground)] md:block md:mt-0.5">
-                    {CATEGORY_LABELS[asset.category]}
+                    {getCategoryLabel(asset.category, categories)}
                   </span>
                 </div>
 

@@ -1,16 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { Download, Printer, X } from 'lucide-react';
-import { Asset } from '../types/asset';
-import { CATEGORY_LABELS } from '../utils/assetLogic';
+import { Asset, CategoryOption } from '../types/asset';
+import { DEFAULT_CATEGORIES, getCategoryLabel } from '../utils/assetLogic';
 
 interface QrLabelModalProps {
   asset: Asset | null;
+  categories?: CategoryOption[];
   onClose: () => void;
 }
 
-export function QrLabelModal({ asset, onClose }: QrLabelModalProps) {
+export function QrLabelModal({
+  asset,
+  categories = DEFAULT_CATEGORIES,
+  onClose,
+}: QrLabelModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const mouseDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     if (!asset) {
@@ -64,8 +70,12 @@ export function QrLabelModal({ asset, onClose }: QrLabelModalProps) {
       aria-modal="true"
       aria-labelledby="qr-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#161d28]/50 p-4 print-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget) onClose();
+        mouseDownOnBackdropRef.current = false;
       }}
     >
       <div className="w-full max-w-[440px] bg-white border border-[var(--border)] rounded-[2px] print-label-card">
@@ -120,7 +130,7 @@ export function QrLabelModal({ asset, onClose }: QrLabelModalProps) {
                   S/N: {asset.serialNumber}
                 </p>
                 <p className="text-[12px] text-[var(--muted-foreground)]">
-                  {CATEGORY_LABELS[asset.category]} · {asset.department}
+                  {getCategoryLabel(asset.category, categories)} · {asset.department}
                 </p>
                 <p className="text-[12px] text-[var(--muted-foreground)]">
                   จุดติดตั้ง: {asset.location}

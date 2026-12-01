@@ -1,17 +1,19 @@
 import { useState } from 'react';
-import { CheckCircle2, Menu, RefreshCw, X } from 'lucide-react';
-import { AppView } from '../types/asset';
+import { CheckCircle2, LogOut, Menu, RefreshCw, Settings, X } from 'lucide-react';
+import { AppView, AuthUser } from '../types/asset';
 
 interface NavbarProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   onQuickCheckIn: () => void;
+  currentUser: AuthUser;
+  onLogout: () => void;
   serverAutoMode?: boolean;
   isSyncing?: boolean;
   onRefreshSync?: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
+const BASE_NAV_ITEMS: Array<{ id: AppView; label: string }> = [
   { id: 'dashboard', label: 'ภาพรวม' },
   { id: 'registry', label: 'ทะเบียนครุภัณฑ์' },
   { id: 'scanner', label: 'สแกน QR' },
@@ -22,11 +24,18 @@ export function Navbar({
   activeView,
   onSelectView,
   onQuickCheckIn,
+  currentUser,
+  onLogout,
   serverAutoMode = false,
   isSyncing = false,
   onRefreshSync,
 }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const navItems =
+    currentUser.role === 'admin'
+      ? [...BASE_NAV_ITEMS, { id: 'settings' as AppView, label: 'ตั้งค่าระบบ' }]
+      : BASE_NAV_ITEMS;
 
   const handleNavigate = (view: AppView) => {
     onSelectView(view);
@@ -35,7 +44,7 @@ export function Navbar({
 
   return (
     <header className="fixed top-0 left-0 right-0 z-40 h-[64px] md:h-[72px] bg-white border-b border-[var(--border)] no-print">
-      <div className="mx-auto max-w-[1240px] h-full px-6 md:px-10 flex items-center justify-between gap-8">
+      <div className="mx-auto max-w-[1240px] h-full px-6 md:px-10 flex items-center justify-between gap-6">
         {/* Zone 1: Single-line wordmark */}
         <button
           type="button"
@@ -51,12 +60,12 @@ export function Navbar({
           </span>
         </button>
 
-        {/* Zone 2: 5 concise single-line text links */}
+        {/* Zone 2: Concise single-line text links */}
         <nav
           aria-label="เมนูหลัก"
-          className="hidden md:flex items-center gap-7 text-[14px] font-medium"
+          className="hidden md:flex items-center gap-6 text-[14px] font-medium"
         >
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const isActive = activeView === item.id;
             return (
               <button
@@ -64,13 +73,14 @@ export function Navbar({
                 type="button"
                 onClick={() => handleNavigate(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative py-2 whitespace-nowrap shrink-0 transition-colors duration-150 ${
+                className={`relative py-2 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors duration-150 ${
                   isActive
                     ? 'text-[var(--primary)]'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
                 }`}
               >
-                {item.label}
+                {item.id === 'settings' && <Settings className="w-3.5 h-3.5" />}
+                <span>{item.label}</span>
                 <span
                   aria-hidden="true"
                   className={`absolute left-0 right-0 bottom-0 h-[1.5px] bg-[var(--primary)] transition-transform duration-200 origin-left ${
@@ -82,45 +92,54 @@ export function Navbar({
           })}
         </nav>
 
-        {/* Zone 3: Sync indicator + primary CTA on desktop, refresh + hamburger on mobile */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Sync status + User badge + CTA / Mobile menu */}
+        <div className="flex items-center gap-2 shrink-0">
           {serverAutoMode && onRefreshSync && (
             <button
               type="button"
               onClick={onRefreshSync}
               disabled={isSyncing}
               title="ดึงข้อมูลล่าสุดจาก Google Sheets"
-              className="inline-flex items-center gap-1.5 h-9 md:h-10 px-3 rounded-[2px] border border-[var(--border)] bg-[var(--card)] text-[12px] font-medium text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-70 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[2px] border border-[var(--border)] bg-[var(--card)] text-[12px] font-medium text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-70 transition-colors whitespace-nowrap shrink-0"
             >
               {isSyncing ? (
                 <>
                   <RefreshCw className="w-3.5 h-3.5 text-[var(--primary)] animate-spin" />
-                  <span className="hidden sm:inline">กำลังซิงค์...</span>
+                  <span className="hidden lg:inline">กำลังซิงค์...</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-[#15803d]" />
-                  <span className="hidden sm:inline">Auto-Sync</span>
+                  <span className="hidden lg:inline">Auto-Sync</span>
                 </>
               )}
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onQuickCheckIn();
-            }}
-            className="hidden md:inline-flex items-center justify-center h-10 px-5 rounded-[2px] bg-[var(--primary)] text-[var(--primary-foreground)] text-[13px] font-medium tracking-[0.01em] hover:bg-[#122a52] transition-colors duration-150 whitespace-nowrap shrink-0"
-          >
-            เช็คอิน / รับคืน
-          </button>
+          <div className="hidden md:flex items-center gap-2 pl-2 border-l border-[var(--border)]">
+            <div className="text-right leading-tight max-w-[140px]">
+              <div className="text-[12px] font-medium text-[var(--foreground)] truncate">
+                {currentUser.name}
+              </div>
+              <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--primary)]">
+                {currentUser.role}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title="ออกจากระบบ"
+              aria-label="ออกจากระบบ"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-[2px] border border-[var(--border)] bg-white text-[var(--muted-foreground)] hover:text-[#b91c1c] hover:border-[#fecaca] transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-[2px] border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
+            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-[2px] border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
             aria-label={mobileMenuOpen ? 'ปิดเมนู' : 'เปิดเมนูนำทาง'}
             aria-expanded={mobileMenuOpen}
           >
@@ -132,8 +151,29 @@ export function Navbar({
       {/* Mobile slide-down hairline panel */}
       {mobileMenuOpen && (
         <div className="md:hidden bg-white border-b border-[var(--border)] shadow-sm">
+          <div className="px-6 py-3 bg-[var(--card)] border-b border-[var(--border)] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-[var(--foreground)] truncate">
+                {currentUser.name}
+              </div>
+              <div className="font-mono text-[11px] text-[var(--muted-foreground)] truncate">
+                {currentUser.email} · {currentUser.role.toUpperCase()}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onLogout();
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[12px] font-medium text-[#b91c1c]"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>ออก</span>
+            </button>
+          </div>
           <nav aria-label="เมนูมือถือ" className="divide-y divide-[var(--border)]">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const isActive = activeView === item.id;
               return (
                 <button
@@ -161,7 +201,7 @@ export function Navbar({
                 }}
                 className="w-full h-11 rounded-[2px] bg-[var(--primary)] text-white text-[14px] font-medium hover:bg-[#122a52] transition-colors"
               >
-                สแกน QR เช็คอิน / รับคืน
+                สแกน QR ตรวจเช็ค / บันทึกการใช้งาน
               </button>
             </div>
           </nav>

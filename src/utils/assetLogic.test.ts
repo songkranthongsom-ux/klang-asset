@@ -13,9 +13,11 @@ import {
   getCurrentThaiFiscalYear,
   mergeAssetDatasets,
   parseSheetRowsToAssets,
+  parseSheetRowsToSettings,
   parseSheetRowsToTransactions,
   parseSpreadsheetId,
   serializeAssetsToSheetRows,
+  serializeSettingsToSheetRows,
   serializeTransactionsToSheetRows,
   validateAssetInput,
 } from './assetLogic';
@@ -110,7 +112,7 @@ test('applyCheckInOutTransaction checks in a borrowed asset and appends a log en
 
   assert.ok(result.updatedAsset);
   assert.equal(result.updatedAsset.status, 'available');
-  assert.equal(result.updatedAsset.holder, 'คลังกลางหน่วยงาน');
+  assert.equal(result.updatedAsset.holder, 'จัดเก็บภายในหน่วยงาน');
   assert.equal(result.transactions.length, SEED_TRANSACTIONS.length + 1);
   assert.equal(result.transactions[0].action, 'check_in');
   assert.equal(result.transactions[0].assetCode, 'AST-2026-002');
@@ -231,4 +233,15 @@ test('computeSyncFingerprint detects changes and mergeAssetDatasets preserves ne
   const asset1 = merged.assets.find((a) => a.id === 'asset-001');
   assert.equal(asset1?.holder, 'ผู้ถือครองใหม่จากเครื่องอื่น');
   assert.ok(merged.assets.some((a) => a.id === 'asset-999'));
+});
+
+test('organization settings serialization round-trips custom categories and departments', () => {
+  const custom = {
+    categories: [{ key: 'lab', label: 'ครุภัณฑ์วิทยาศาสตร์' }],
+    departments: [{ key: 'dept-fin', label: 'กลุ่มงานการเงิน' }],
+  };
+  const rows = serializeSettingsToSheetRows(custom);
+  const parsed = parseSheetRowsToSettings(rows);
+  assert.equal(parsed.categories[0].label, 'ครุภัณฑ์วิทยาศาสตร์');
+  assert.equal(parsed.departments[0].label, 'กลุ่มงานการเงิน');
 });

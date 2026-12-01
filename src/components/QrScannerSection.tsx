@@ -64,7 +64,9 @@ export function QrScannerSection({
     setLocation(selectedAsset.location);
     setCondition(selectedAsset.condition);
     setActorName(
-      selectedAsset.status === 'checked_out' && selectedAsset.holder !== 'คลังกลางหน่วยงาน'
+      selectedAsset.status === 'checked_out' &&
+        selectedAsset.holder !== 'จัดเก็บภายในหน่วยงาน' &&
+        selectedAsset.holder !== 'คลังกลางหน่วยงาน'
         ? selectedAsset.holder
         : ''
     );
@@ -244,7 +246,7 @@ export function QrScannerSection({
       actionType === 'check_out'
         ? 'บันทึกการเบิกใช้งานเรียบร้อยแล้ว'
         : actionType === 'check_in'
-          ? 'บันทึกรับคืนเข้าคลังเรียบร้อยแล้ว'
+          ? 'บันทึกรับคืนเข้าหน่วยงานเรียบร้อยแล้ว'
           : 'บันทึกผลตรวจสภาพประจำปีเรียบร้อยแล้ว';
     setSuccessBanner(`${selectedAsset.code} — ${actionText}`);
     setNote('');
@@ -489,7 +491,7 @@ export function QrScannerSection({
                   <div className="grid grid-cols-3 border border-[var(--border)] divide-x divide-[var(--border)]">
                     {[
                       { id: 'check_out' as const, label: 'เบิกใช้งาน' },
-                      { id: 'check_in' as const, label: 'รับคืนเข้าคลัง' },
+                      { id: 'check_in' as const, label: 'ส่งคืนหน่วยงาน' },
                       { id: 'audit' as const, label: 'ตรวจสภาพประจำปี' },
                     ].map((tab) => {
                       const active = actionType === tab.id;
@@ -634,7 +636,7 @@ export function QrScannerSection({
                     {actionType === 'check_out'
                       ? 'ยืนยันเบิกใช้งาน'
                       : actionType === 'check_in'
-                        ? 'ยืนยันรับคืนเข้าคลัง'
+                        ? 'ยืนยันส่งคืนหน่วยงาน'
                         : 'ยืนยันผลตรวจสภาพ'}
                   </button>
                 </div>

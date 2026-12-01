@@ -6,22 +6,98 @@ import {
   AssetStatus,
   AssetTransaction,
   AuditStatus,
+  CategoryOption,
+  DepartmentOption,
+  OrganizationSettings,
   TransactionAction,
 } from '../types/asset';
 
 export const STATUS_LABELS: Record<AssetStatus, string> = {
   available: 'พร้อมใช้งาน',
-  checked_out: 'กำลังเบิกใช้งาน',
+  checked_out: 'กำลังใช้งาน',
   maintenance: 'ส่งซ่อมบำรุง',
   damaged: 'ชำรุด / รอจำหน่าย',
 };
 
-export const CATEGORY_LABELS: Record<AssetCategory, string> = {
+export const DEFAULT_CATEGORIES: CategoryOption[] = [
+  { key: 'it', label: 'คอมพิวเตอร์ / ไอที' },
+  { key: 'office', label: 'อุปกรณ์สำนักงาน' },
+  { key: 'av', label: 'โสตทัศนูปกรณ์' },
+  { key: 'field', label: 'เครื่องมือภาคสนาม' },
+];
+
+export const DEFAULT_DEPARTMENTS: DepartmentOption[] = [
+  { key: 'dept-it', label: 'ฝ่ายเทคโนโลยีสารสนเทศ' },
+  { key: 'dept-admin', label: 'ฝ่ายธุรการและพัสดุ' },
+  { key: 'dept-av', label: 'ฝ่ายโสตทัศนูปกรณ์' },
+  { key: 'dept-pr', label: 'ฝ่ายประชาสัมพันธ์' },
+  { key: 'dept-plan', label: 'ฝ่ายแผนงานและงบประมาณ' },
+  { key: 'dept-exec', label: 'ฝ่ายอำนวยการ' },
+  { key: 'dept-facility', label: 'ฝ่ายอาคารและสถานที่' },
+];
+
+export const DEFAULT_ORG_SETTINGS: OrganizationSettings = {
+  categories: DEFAULT_CATEGORIES,
+  departments: DEFAULT_DEPARTMENTS,
+};
+
+export const CATEGORY_LABELS: Record<string, string> = {
   it: 'คอมพิวเตอร์ / ไอที',
   office: 'อุปกรณ์สำนักงาน',
   av: 'โสตทัศนูปกรณ์',
   field: 'เครื่องมือภาคสนาม',
 };
+
+export function getCategoryLabel(
+  categoryKey: string,
+  categories: CategoryOption[] = DEFAULT_CATEGORIES
+): string {
+  const found = categories.find((c) => c.key === categoryKey);
+  if (found) return found.label;
+  return CATEGORY_LABELS[categoryKey] || categoryKey || 'ไม่ระบุหมวดหมู่';
+}
+
+export const SETTINGS_SHEET_HEADERS = ['Type', 'Key', 'Label'];
+
+export function serializeSettingsToSheetRows(settings: OrganizationSettings): string[][] {
+  return [
+    SETTINGS_SHEET_HEADERS,
+    ...settings.categories.map((c) => ['category', c.key, c.label]),
+    ...settings.departments.map((d) => ['department', d.key, d.label]),
+  ];
+}
+
+export function parseSheetRowsToSettings(rows: string[][]): OrganizationSettings {
+  if (!rows || rows.length < 2) {
+    return {
+      categories: [...DEFAULT_CATEGORIES],
+      departments: [...DEFAULT_DEPARTMENTS],
+    };
+  }
+
+  const categories: CategoryOption[] = [];
+  const departments: DepartmentOption[] = [];
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row) continue;
+    const type = (row[0] || '').trim().toLowerCase();
+    const key = (row[1] || '').trim();
+    const label = (row[2] || '').trim();
+    if (!key || !label) continue;
+
+    if (type === 'category') {
+      categories.push({ key, label });
+    } else if (type === 'department') {
+      departments.push({ key, label });
+    }
+  }
+
+  return {
+    categories: categories.length > 0 ? categories : [...DEFAULT_CATEGORIES],
+    departments: departments.length > 0 ? departments : [...DEFAULT_DEPARTMENTS],
+  };
+}
 
 export const CONDITION_LABELS: Record<AssetCondition, string> = {
   excellent: 'สมบูรณ์ 100%',
@@ -39,7 +115,7 @@ export const AUDIT_STATUS_LABELS: Record<AuditStatus, string> = {
 
 export const ACTION_LABELS: Record<TransactionAction, string> = {
   check_out: 'เบิกใช้งาน',
-  check_in: 'รับคืนเข้าคลัง',
+  check_in: 'ส่งคืนหน่วยงาน',
   audit: 'ตรวจเช็คประจำปี',
   register: 'ลงทะเบียนใหม่',
   update: 'แก้ไขข้อมูล',
@@ -133,7 +209,7 @@ export function filterAssets(assets: Asset[], criteria: AssetFilterCriteria): As
       asset.department,
       asset.holder,
       asset.notes,
-      CATEGORY_LABELS[asset.category],
+      getCategoryLabel(asset.category),
       STATUS_LABELS[asset.status],
     ]
       .join(' ')
@@ -252,7 +328,7 @@ export function applyCheckInOutTransaction(
   }
 
   const now = payload.timestamp ?? new Date().toISOString();
-  const actor = payload.actorName.trim() || 'เจ้าหน้าที่คลังกลาง';
+  const actor = payload.actorName.trim() || 'เจ้าหน้าที่ผู้ดูแลครุภัณฑ์';
   const nextLocation = payload.location.trim() || target.location;
   const nextDept = payload.department.trim() || target.department;
 
@@ -268,7 +344,7 @@ export function applyCheckInOutTransaction(
     nextHolder = actor;
   } else if (payload.action === 'check_in') {
     nextStatus = payload.condition === 'needs_repair' ? 'maintenance' : 'available';
-    nextHolder = 'คลังกลางหน่วยงาน';
+    nextHolder = 'จัดเก็บภายในหน่วยงาน';
   } else if (payload.action === 'audit') {
     nextAuditStatus = payload.condition === 'needs_repair' ? 'issue' : 'verified';
     nextAuditDate = now;
@@ -526,7 +602,6 @@ export function serializeAssetsToSheetRows(assets: Asset[]): string[][] {
   ];
 }
 
-const VALID_CATEGORIES = new Set<AssetCategory>(['it', 'office', 'av', 'field']);
 const VALID_STATUSES = new Set<AssetStatus>(['available', 'checked_out', 'maintenance', 'damaged']);
 const VALID_CONDITIONS = new Set<AssetCondition>(['excellent', 'good', 'fair', 'needs_repair']);
 const VALID_AUDITS = new Set<AuditStatus>(['pending', 'verified', 'issue', 'missing']);
@@ -540,7 +615,7 @@ export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2
     const row = rows[i];
     if (!row || (!row[1]?.trim() && !row[2]?.trim())) continue;
 
-    const categoryRaw = (row[3] || '').trim() as AssetCategory;
+    const categoryRaw = (row[3] || '').trim();
     const statusRaw = (row[8] || '').trim() as AssetStatus;
     const conditionRaw = (row[9] || '').trim() as AssetCondition;
     const auditRaw = (row[16] || '').trim() as AuditStatus;
@@ -550,11 +625,11 @@ export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2
       id: (row[0] || `sheet-asset-${i}`).trim(),
       code: (row[1] || `AST-2026-${String(i).padStart(3, '0')}`).trim(),
       name: (row[2] || 'ครุภัณฑ์ไม่ระบุชื่อ').trim(),
-      category: VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : 'office',
+      category: categoryRaw || 'office',
       serialNumber: (row[4] || '-').trim(),
-      location: (row[5] || 'คลังกลางหน่วยงาน').trim(),
+      location: (row[5] || 'ภายในหน่วยงาน').trim(),
       department: (row[6] || 'ฝ่ายธุรการ').trim(),
-      holder: (row[7] || 'คลังกลางหน่วยงาน').trim(),
+      holder: (row[7] || 'จัดเก็บภายในหน่วยงาน').trim(),
       status: VALID_STATUSES.has(statusRaw) ? statusRaw : 'available',
       condition: VALID_CONDITIONS.has(conditionRaw) ? conditionRaw : 'good',
       purchaseYear: (row[10] || fallbackFiscalYear).trim(),
@@ -623,14 +698,18 @@ export function parseSheetRowsToTransactions(rows: string[][]): AssetTransaction
   return parsed;
 }
 
-export function serializeAuditToSheetRows(assets: Asset[], fiscalYear: string): string[][] {
+export function serializeAuditToSheetRows(
+  assets: Asset[],
+  fiscalYear: string,
+  categories: CategoryOption[] = DEFAULT_CATEGORIES
+): string[][] {
   return [
     AUDIT_SHEET_HEADERS,
     ...assets.map((a) => [
       fiscalYear,
       a.code,
       a.name,
-      CATEGORY_LABELS[a.category],
+      getCategoryLabel(a.category, categories),
       a.serialNumber,
       a.department,
       a.location,

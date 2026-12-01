@@ -1,9 +1,15 @@
 import { motion } from 'motion/react';
-import { AppView, Asset, AssetCategory, AssetTransaction, SpreadsheetConnection } from '../types/asset';
+import {
+  AppView,
+  Asset,
+  AssetTransaction,
+  CategoryOption,
+  SpreadsheetConnection,
+} from '../types/asset';
 import {
   ACTION_LABELS,
-  CATEGORY_LABELS,
   CONDITION_LABELS,
+  DEFAULT_CATEGORIES,
   STATUS_LABELS,
   computeAssetMetrics,
   formatThaiDateTime,
@@ -13,6 +19,7 @@ import { MetricCounter } from './MetricCounter';
 interface DashboardSectionProps {
   assets: Asset[];
   transactions: AssetTransaction[];
+  categories?: CategoryOption[];
   fiscalYear: string;
   connection: SpreadsheetConnection | null;
   onNavigate: (view: AppView) => void;
@@ -26,6 +33,7 @@ const EASE_SWISS = [0.16, 1, 0.3, 1] as const;
 export function DashboardSection({
   assets,
   transactions,
+  categories = DEFAULT_CATEGORIES,
   fiscalYear,
   connection,
   onNavigate,
@@ -35,13 +43,11 @@ export function DashboardSection({
 }: DashboardSectionProps) {
   const metrics = computeAssetMetrics(assets);
 
-  const categoryBreakdown: Array<{ key: AssetCategory; label: string; count: number; checkedOut: number }> = (
-    ['it', 'av', 'office', 'field'] as AssetCategory[]
-  ).map((key) => {
-    const items = assets.filter((a) => a.category === key);
+  const categoryBreakdown = categories.map((cat) => {
+    const items = assets.filter((a) => a.category === cat.key);
     return {
-      key,
-      label: CATEGORY_LABELS[key],
+      key: cat.key,
+      label: cat.label,
       count: items.length,
       checkedOut: items.filter((a) => a.status === 'checked_out').length,
     };
@@ -163,10 +169,10 @@ export function DashboardSection({
               <MetricCounter value={metrics.available} />
             </div>
             <div className="text-[13px] font-medium text-[var(--foreground)] mt-3">
-              พร้อมใช้งานในคลัง
+              พร้อมใช้งานในหน่วยงาน
             </div>
             <div className="text-[12px] text-[var(--muted-foreground)] mt-1">
-              เบิกใช้งานได้ทันที
+              สภาพสมบูรณ์พร้อมใช้งาน
             </div>
           </div>
 
@@ -232,7 +238,7 @@ export function DashboardSection({
                     {cat.label}
                   </h3>
                   <p className="text-[13px] text-[var(--muted-foreground)] mt-1.5">
-                    กำลังเบิกใช้งาน {cat.checkedOut} รายการ · คงเหลือในคลัง{' '}
+                    กำลังใช้งาน {cat.checkedOut} รายการ · พร้อมใช้งาน{' '}
                     {Math.max(0, cat.count - cat.checkedOut)} รายการ
                   </p>
                 </div>
@@ -250,7 +256,7 @@ export function DashboardSection({
               <span className="font-mono tracking-[0.1em] mr-1.5">02 /</span>รายการที่ต้องติดตาม
             </span>
             <p className="text-[14px] text-[var(--muted-foreground)] leading-relaxed">
-              ครุภัณฑ์ที่อยู่ระหว่างการเบิกใช้งานนอกคลัง ส่งซ่อมบำรุง หรือแจ้งชำรุด สามารถกดรับคืนหรือดูสภาพล่าสุดได้ทันที
+              ครุภัณฑ์ที่อยู่ระหว่างการใช้งาน ส่งซ่อมบำรุง หรือแจ้งชำรุดภายในหน่วยงาน สามารถกดอัปเดตสถานะหรือดูสภาพล่าสุดได้ทันที
             </p>
             <button
               type="button"
@@ -268,7 +274,7 @@ export function DashboardSection({
 
             {attentionAssets.length === 0 ? (
               <div className="border border-[var(--border)] bg-white p-8 text-[14px] text-[var(--muted-foreground)]">
-                ครุภัณฑ์ทุกรายการอยู่ในคลังและพร้อมใช้งานครบถ้วน
+                ครุภัณฑ์ทุกรายการภายในหน่วยงานอยู่ในสภาพปกติและพร้อมใช้งานครบถ้วน
               </div>
             ) : (
               <div className="border-t border-[var(--border)]">

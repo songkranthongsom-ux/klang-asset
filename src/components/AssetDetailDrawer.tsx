@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pencil, QrCode, ScanLine, Trash2, X } from 'lucide-react';
-import { Asset, AssetTransaction } from '../types/asset';
+import { Asset, AssetTransaction, CategoryOption } from '../types/asset';
 import {
   ACTION_LABELS,
   AUDIT_STATUS_LABELS,
-  CATEGORY_LABELS,
   CONDITION_LABELS,
+  DEFAULT_CATEGORIES,
   STATUS_LABELS,
   formatThaiDateTime,
+  getCategoryLabel,
 } from '../utils/assetLogic';
 
 interface AssetDetailDrawerProps {
   asset: Asset | null;
   transactions: AssetTransaction[];
+  categories?: CategoryOption[];
+  canDelete?: boolean;
   onClose: () => void;
   onEdit: (asset: Asset) => void;
   onDelete: (asset: Asset) => void;
@@ -23,6 +26,8 @@ interface AssetDetailDrawerProps {
 export function AssetDetailDrawer({
   asset,
   transactions,
+  categories = DEFAULT_CATEGORIES,
+  canDelete = false,
   onClose,
   onEdit,
   onDelete,
@@ -30,6 +35,7 @@ export function AssetDetailDrawer({
   onOpenCheckInOut,
 }: AssetDetailDrawerProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const mouseDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     setImgFailed(false);
@@ -65,15 +71,19 @@ export function AssetDetailDrawer({
       aria-modal="true"
       aria-labelledby="asset-drawer-title"
       className="fixed inset-0 z-50 flex justify-end bg-[#161d28]/45 no-print"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget) onClose();
+        mouseDownOnBackdropRef.current = false;
       }}
     >
       <div className="w-full max-w-[560px] bg-white h-full border-l border-[var(--border)] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0">
           <div className="min-w-0">
             <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--primary)] block">
-              {asset.code} · {CATEGORY_LABELS[asset.category]}
+              {asset.code} · {getCategoryLabel(asset.category, categories)}
             </span>
             <h2
               id="asset-drawer-title"
@@ -281,14 +291,20 @@ export function AssetDetailDrawer({
         </div>
 
         <div className="px-6 py-4 border-t border-[var(--border)] bg-[var(--card)] flex items-center justify-between gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => onDelete(asset)}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-[2px] border border-[var(--border)] bg-white text-[13px] font-medium text-[#b91c1c] hover:bg-[#fef2f2] transition-colors"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>ลบครุภัณฑ์</span>
-          </button>
+          {canDelete ? (
+            <button
+              type="button"
+              onClick={() => onDelete(asset)}
+              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-[2px] border border-[var(--border)] bg-white text-[13px] font-medium text-[#b91c1c] hover:bg-[#fef2f2] transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>ลบครุภัณฑ์ (Admin)</span>
+            </button>
+          ) : (
+            <span className="text-[12px] text-[var(--muted-foreground)]">
+              เฉพาะ Admin เท่านั้นที่ลบรายการได้
+            </span>
+          )}
 
           <button
             type="button"

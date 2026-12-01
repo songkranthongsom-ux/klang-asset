@@ -1,22 +1,32 @@
 import {
   ASSET_SHEET_HEADERS,
   AUDIT_SHEET_HEADERS,
+  DEFAULT_ORG_SETTINGS,
+  SETTINGS_SHEET_HEADERS,
   TRANSACTION_SHEET_HEADERS,
   computeSyncFingerprint,
   getCurrentThaiFiscalYear,
   parseSheetRowsToAssets,
+  parseSheetRowsToSettings,
   parseSheetRowsToTransactions,
   serializeAssetsToSheetRows,
   serializeAuditToSheetRows,
+  serializeSettingsToSheetRows,
   serializeTransactionsToSheetRows,
 } from '../src/utils/assetLogic.js';
-import type { Asset, AssetTransaction, SheetTabMapping } from '../src/types/asset.js';
+import type {
+  Asset,
+  AssetTransaction,
+  OrganizationSettings,
+  SheetTabMapping,
+} from '../src/types/asset.js';
 import { getServerGoogleConfig, getServiceAccountAccessToken } from './_googleServerAuth.js';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 const SYNC_META_TAB = '_SyncMeta';
+const SETTINGS_TAB = 'Settings';
 
 interface SheetInfo {
   sheetId: number;
@@ -93,6 +103,7 @@ async function ensureTablesAndHeaders(
     tabMapping.assetsTab,
     tabMapping.transactionsTab,
     tabMapping.auditTab,
+    SETTINGS_TAB,
     SYNC_META_TAB,
   ];
   const existingTitles = new Set(existingSheets.map((s) => s.title));
@@ -130,10 +141,16 @@ async function ensureTablesAndHeaders(
   }
 
   // Check header row (row 1) of each required tab so we initialize empty tables without overwriting data
-  const headerSpecs: Array<{ tab: string; headers: string[]; isMeta?: boolean }> = [
+  const headerSpecs: Array<{
+    tab: string;
+    headers: string[];
+    isMeta?: boolean;
+    isSettings?: boolean;
+  }> = [
     { tab: tabMapping.assetsTab, headers: ASSET_SHEET_HEADERS },
     { tab: tabMapping.transactionsTab, headers: TRANSACTION_SHEET_HEADERS },
     { tab: tabMapping.auditTab, headers: AUDIT_SHEET_HEADERS },
+    { tab: SETTINGS_TAB, headers: SETTINGS_SHEET_HEADERS, isSettings: true },
     { tab: SYNC_META_TAB, headers: ['Key', 'Value'], isMeta: true },
   ];
 
@@ -162,7 +179,9 @@ async function ensureTablesAndHeaders(
               ['fingerprint', ''],
               ['driveFolderId', ''],
             ]
-          : [spec.headers],
+          : spec.isSettings
+            ? serializeSettingsToSheetRows(DEFAULT_ORG_SETTINGS)
+            : [spec.headers],
       });
       if (!spec.isMeta) {
         const sheetInfo = sheets.find((s) => s.title === spec.tab);
@@ -250,6 +269,7 @@ async function pullRemoteData(
     `${quoteSheetName(tabMapping.transactionsTab)}!A1:L5000`,
     `${quoteSheetName(tabMapping.auditTab)}!A1:M5000`,
     `${quoteSheetName(SYNC_META_TAB)}!A1:B10`,
+    `${quoteSheetName(SETTINGS_TAB)}!A1:C500`,
   ];
   const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
   const data = await fetchJson<{
@@ -262,6 +282,7 @@ async function pullRemoteData(
   const txRows = data.valueRanges?.[1]?.values ?? [];
   const auditRows = data.valueRanges?.[2]?.values ?? [];
   const metaRows = data.valueRanges?.[3]?.values ?? [];
+  const settingsRows = data.valueRanges?.[4]?.values ?? [];
 
   const metaMap = new Map<string, string>();
   for (const row of metaRows) {
@@ -270,12 +291,14 @@ async function pullRemoteData(
 
   const assets = parseSheetRowsToAssets(assetRows, fiscalYear);
   const transactions = parseSheetRowsToTransactions(txRows);
+  const settings = parseSheetRowsToSettings(settingsRows);
   const fingerprint = computeSyncFingerprint(assets, transactions);
   const parsedRev = Number.parseInt(metaMap.get('revision') || '0', 10);
 
   return {
     assets,
     transactions,
+    settings,
     revision: Number.isFinite(parsedRev) ? parsedRev : 0,
     updatedBy: metaMap.get('updatedBy') || '',
     updatedAt: metaMap.get('updatedAt') || '',
@@ -285,6 +308,7 @@ async function pullRemoteData(
       assets: assetRows.length,
       transactions: txRows.length,
       audit: auditRows.length,
+      settings: settingsRows.length,
     },
   };
 }
@@ -399,6 +423,7 @@ export async function GET(request: Request): Promise<Response> {
       createdTabs,
       assets: remote.assets,
       transactions: remote.transactions,
+      settings: remote.settings,
       revision: remote.revision,
       updatedBy: remote.updatedBy,
       updatedAt: remote.updatedAt,
@@ -428,8 +453,10 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const body = (await request.json()) as {
+      action?: string;
       assets?: Asset[];
       transactions?: AssetTransaction[];
+      settings?: OrganizationSettings;
       fiscalYear?: string;
       tabMapping?: SheetTabMapping;
       baseRevision?: number;
@@ -444,8 +471,6 @@ export async function POST(request: Request): Promise<Response> {
       transactionsTab: 'Transactions',
       auditTab: `AnnualAudit_${fiscalYear}`,
     };
-    const inputAssets = Array.isArray(body.assets) ? body.assets : [];
-    const inputTransactions = Array.isArray(body.transactions) ? body.transactions : [];
 
     const token = await getServiceAccountAccessToken(config);
     const info = await fetchSpreadsheetInfo(config.spreadsheetId, token);
@@ -455,6 +480,47 @@ export async function POST(request: Request): Promise<Response> {
       tabMapping,
       token
     );
+
+    // Handle dedicated settings save (Categories & Departments)
+    if (body.action === 'saveSettings' && body.settings) {
+      const remoteBefore = await pullRemoteData(config.spreadsheetId, tabMapping, fiscalYear, token);
+      const settingsRows = serializeSettingsToSheetRows(body.settings);
+      await fetchJson(
+        `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            valueInputOption: 'RAW',
+            data: [{ range: `${quoteSheetName(SETTINGS_TAB)}!A1`, values: settingsRows }],
+          }),
+        }
+      );
+      if (remoteBefore.rowCounts.settings > settingsRows.length) {
+        await fetchJson(
+          `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values:batchClear`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              ranges: [
+                `${quoteSheetName(SETTINGS_TAB)}!A${settingsRows.length + 1}:C${remoteBefore.rowCounts.settings}`,
+              ],
+            }),
+          }
+        );
+      }
+      return jsonResponse({ ok: true, settings: body.settings });
+    }
+
+    const inputAssets = Array.isArray(body.assets) ? body.assets : [];
+    const inputTransactions = Array.isArray(body.transactions) ? body.transactions : [];
 
     // 1. Pre-flight Overwrite Protection check
     const remote = await pullRemoteData(config.spreadsheetId, tabMapping, fiscalYear, token);
@@ -534,7 +600,11 @@ export async function POST(request: Request): Promise<Response> {
     // 3. Atomic-safe RAW write (write new rows FIRST, then clear only leftover trailing rows)
     const assetRows = serializeAssetsToSheetRows(syncedAssets);
     const txRows = serializeTransactionsToSheetRows(syncedTransactions);
-    const auditRows = serializeAuditToSheetRows(syncedAssets, fiscalYear);
+    const auditRows = serializeAuditToSheetRows(
+      syncedAssets,
+      fiscalYear,
+      body.settings?.categories || remote.settings.categories
+    );
     const nextRevision = Math.max(remote.revision, body.baseRevision ?? 0) + 1;
     const now = new Date().toISOString();
     const fingerprint = computeSyncFingerprint(syncedAssets, syncedTransactions);

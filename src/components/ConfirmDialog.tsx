@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, X } from 'lucide-react';
 import { ConfirmDialogState } from '../types/asset';
 
 interface ConfirmDialogProps {
@@ -9,6 +9,12 @@ interface ConfirmDialogProps {
 
 export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
   const [submitting, setSubmitting] = useState(false);
+  const [typedConfirm, setTypedConfirm] = useState('');
+  const mouseDownOnBackdropRef = useRef(false);
+
+  useEffect(() => {
+    setTypedConfirm('');
+  }, [dialog?.title, dialog?.requireConfirmText, dialog?.isOpen]);
 
   useEffect(() => {
     if (!dialog || !dialog.isOpen) return;
@@ -21,7 +27,12 @@ export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
 
   if (!dialog || !dialog.isOpen) return null;
 
+  const expectedText = dialog.requireConfirmText?.trim() || '';
+  const isConfirmUnlocked =
+    !expectedText || typedConfirm.trim().toLowerCase() === expectedText.toLowerCase();
+
   const handleConfirm = async () => {
+    if (!isConfirmUnlocked) return;
     setSubmitting(true);
     try {
       await dialog.onConfirm();
@@ -43,9 +54,15 @@ export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#161d28]/50 p-4 no-print"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+      className="fixed inset-0 z-[55] flex items-center justify-center bg-[#161d28]/50 p-4 no-print"
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget && !submitting) {
+          onClose();
+        }
+        mouseDownOnBackdropRef.current = false;
       }}
     >
       <div className="w-full max-w-[520px] bg-white border border-[var(--border)] rounded-[2px]">
@@ -71,12 +88,12 @@ export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
           >
             {dialog.title}
           </h3>
-          <p className="text-[15px] leading-[1.65] text-[var(--muted-foreground)]">
+          <p className="text-[14px] leading-[1.68] text-[var(--muted-foreground)]">
             {dialog.description}
           </p>
 
           {dialog.details.length > 0 && (
-            <div className="bg-[var(--card)] border border-[var(--border)] p-4 space-y-2">
+            <div className="bg-[var(--card)] border border-[var(--border)] p-4 space-y-1.5">
               {dialog.details.map((line, index) => (
                 <div
                   key={index}
@@ -85,6 +102,27 @@ export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
                   {line}
                 </div>
               ))}
+            </div>
+          )}
+
+          {expectedText && (
+            <div className="pt-2 space-y-2">
+              <label
+                htmlFor="confirm-type-input"
+                className="block text-[13px] font-medium text-[var(--foreground)]"
+              >
+                {dialog.requireConfirmLabel ||
+                  `กรุณาพิมพ์รหัสครุภัณฑ์ "${expectedText}" เพื่อยืนยันการลบ:`}
+              </label>
+              <input
+                id="confirm-type-input"
+                type="text"
+                autoComplete="off"
+                value={typedConfirm}
+                onChange={(e) => setTypedConfirm(e.target.value)}
+                placeholder={expectedText}
+                className="w-full h-11 px-3.5 rounded-[2px] border border-[#fca5a5] bg-white font-mono text-[14px] text-[var(--foreground)] focus:border-[#b91c1c] focus:outline-none focus:ring-2 focus:ring-[#b91c1c]/20"
+              />
             </div>
           )}
         </div>
@@ -101,10 +139,11 @@ export function ConfirmDialog({ dialog, onClose }: ConfirmDialogProps) {
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={submitting}
-            className={`h-10 px-6 rounded-[2px] text-[13px] font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${confirmClass}`}
+            disabled={submitting || !isConfirmUnlocked}
+            className={`inline-flex items-center justify-center gap-2 h-10 px-6 rounded-[2px] text-[13px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${confirmClass}`}
           >
-            {submitting ? 'กำลังดำเนินการ...' : dialog.confirmLabel}
+            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{submitting ? 'กำลังดำเนินการ...' : dialog.confirmLabel}</span>
           </button>
         </div>
       </div>

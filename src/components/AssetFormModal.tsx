@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   Asset,
@@ -6,10 +6,13 @@ import {
   AssetCondition,
   AssetFormInput,
   AssetStatus,
+  CategoryOption,
+  DepartmentOption,
 } from '../types/asset';
 import {
-  CATEGORY_LABELS,
   CONDITION_LABELS,
+  DEFAULT_CATEGORIES,
+  DEFAULT_DEPARTMENTS,
   STATUS_LABELS,
   generateNextAssetCode,
   getCurrentThaiFiscalYear,
@@ -21,11 +24,18 @@ interface AssetFormModalProps {
   isOpen: boolean;
   editingAsset: Asset | null;
   existingAssets: Asset[];
+  categories?: CategoryOption[];
+  departments?: DepartmentOption[];
   onClose: () => void;
   onSave: (input: AssetFormInput, editingId?: string) => void;
 }
 
-function createInitialForm(editingAsset: Asset | null, existingAssets: Asset[]): AssetFormInput {
+function createInitialForm(
+  editingAsset: Asset | null,
+  existingAssets: Asset[],
+  categories: CategoryOption[],
+  departments: DepartmentOption[]
+): AssetFormInput {
   if (editingAsset) {
     return {
       code: editingAsset.code,
@@ -50,11 +60,11 @@ function createInitialForm(editingAsset: Asset | null, existingAssets: Asset[]):
   return {
     code: generateNextAssetCode(existingAssets, currentYear),
     name: '',
-    category: 'it',
+    category: categories[0]?.key || 'it',
     serialNumber: '',
     location: '',
-    department: '',
-    holder: 'คลังกลางหน่วยงาน',
+    department: departments[0]?.label || '',
+    holder: 'จัดเก็บภายในหน่วยงาน',
     status: 'available',
     condition: 'excellent',
     purchaseYear: currentFiscalYear,
@@ -68,31 +78,54 @@ export function AssetFormModal({
   isOpen,
   editingAsset,
   existingAssets,
+  categories = DEFAULT_CATEGORIES,
+  departments = DEFAULT_DEPARTMENTS,
   onClose,
   onSave,
 }: AssetFormModalProps) {
   const [form, setForm] = useState<AssetFormInput>(() =>
-    createInitialForm(editingAsset, existingAssets)
+    createInitialForm(editingAsset, existingAssets, categories, departments)
   );
   const [errors, setErrors] = useState<Partial<Record<keyof AssetFormInput, string>>>({});
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const initialSnapshotRef = useRef<string>('');
 
   useEffect(() => {
     if (isOpen) {
-      setForm(createInitialForm(editingAsset, existingAssets));
+      const initial = createInitialForm(editingAsset, existingAssets, categories, departments);
+      setForm(initial);
+      initialSnapshotRef.current = JSON.stringify(initial);
       setErrors({});
+      setShowDiscardConfirm(false);
     }
-    // Intentionally omit existingAssets so background syncs don't wipe user input while typing
+    // Intentionally omit existingAssets/categories/departments so background syncs don't wipe user input while typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, editingAsset?.id]);
+
+  const isDirty = isOpen && JSON.stringify(form) !== initialSnapshotRef.current;
+
+  const requestClose = () => {
+    if (isDirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    onClose();
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (showDiscardConfirm) {
+          setShowDiscardConfirm(false);
+        } else {
+          requestClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  });
 
   if (!isOpen) return null;
 
@@ -111,7 +144,7 @@ export function AssetFormModal({
         serialNumber: form.serialNumber.trim(),
         location: form.location.trim(),
         department: form.department.trim(),
-        holder: form.holder.trim() || 'คลังกลางหน่วยงาน',
+        holder: form.holder.trim() || 'จัดเก็บภายในหน่วยงาน',
         purchaseYear: form.purchaseYear.trim() || getCurrentThaiFiscalYear(),
         notes: form.notes.trim(),
       },
@@ -119,15 +152,14 @@ export function AssetFormModal({
     );
   };
 
+  // NOTE: Intentionally NO backdrop click-to-close on this form modal so selecting/dragging text
+  // or moving the mouse outside the modal box never accidentally closes it and loses input.
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="asset-form-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#161d28]/50 p-4 overflow-y-auto no-print"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
     >
       <div className="w-full max-w-[760px] bg-white border border-[var(--border)] rounded-[2px] my-6 max-h-[92vh] flex flex-col">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0">
@@ -139,18 +171,44 @@ export function AssetFormModal({
               id="asset-form-title"
               className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--foreground)] mt-0.5"
             >
-              {editingAsset ? `${editingAsset.code} — ${editingAsset.name}` : 'เพิ่มรายการเข้าทะเบียนกลาง'}
+              {editingAsset
+                ? `${editingAsset.code} — ${editingAsset.name}`
+                : 'เพิ่มรายการเข้าทะเบียนครุภัณฑ์หน่วยงาน'}
             </h2>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="w-9 h-9 inline-flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             aria-label="ปิดหน้าต่างแบบฟอร์ม"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {showDiscardConfirm && (
+          <div className="px-6 py-3.5 bg-[#fef2f2] border-b border-[#fecaca] flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <span className="text-[13px] font-medium text-[#b91c1c]">
+              คุณมีข้อมูลที่ยังไม่ได้บันทึก ต้องการปิดหน้าต่างและละทิ้งข้อมูลหรือไม่?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDiscardConfirm(false)}
+                className="h-8 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[12px] font-medium text-[var(--foreground)]"
+              >
+                พิมพ์ต่อ
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-8 px-3 rounded-[2px] bg-[#b91c1c] text-white text-[12px] font-medium"
+              >
+                ปิดโดยไม่บันทึก
+              </button>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} noValidate className="overflow-y-auto flex-1">
           <div className="p-6 space-y-6">
@@ -245,11 +303,14 @@ export function AssetFormModal({
                   }
                   className="w-full h-11 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 >
-                  {(Object.keys(CATEGORY_LABELS) as AssetCategory[]).map((key) => (
-                    <option key={key} value={key}>
-                      {CATEGORY_LABELS[key]}
+                  {categories.map((cat) => (
+                    <option key={cat.key} value={cat.key}>
+                      {cat.label}
                     </option>
                   ))}
+                  {!categories.some((c) => c.key === form.category) && form.category && (
+                    <option value={form.category}>{form.category}</option>
+                  )}
                 </select>
               </div>
 
@@ -283,17 +344,25 @@ export function AssetFormModal({
                 >
                   ฝ่าย / หน่วยงานรับผิดชอบ *
                 </label>
-                <input
+                <select
                   id="asset-department"
-                  type="text"
                   value={form.department}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, department: e.target.value }));
                     setErrors((prev) => ({ ...prev, department: undefined }));
                   }}
-                  placeholder="เช่น ฝ่ายเทคโนโลยีสารสนเทศ"
-                  className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-                />
+                  className="w-full h-11 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                >
+                  <option value="">-- เลือกหน่วยงานรับผิดชอบ --</option>
+                  {departments.map((dept) => (
+                    <option key={dept.key} value={dept.label}>
+                      {dept.label}
+                    </option>
+                  ))}
+                  {form.department && !departments.some((d) => d.label === form.department) && (
+                    <option value={form.department}>{form.department}</option>
+                  )}
+                </select>
                 {errors.department && (
                   <p role="alert" className="mt-1.5 text-[12px] text-[#b91c1c]">
                     {errors.department}
@@ -338,7 +407,7 @@ export function AssetFormModal({
                   type="text"
                   value={form.holder}
                   onChange={(e) => setForm((prev) => ({ ...prev, holder: e.target.value }))}
-                  placeholder="คลังกลางหน่วยงาน"
+                  placeholder="จัดเก็บภายในหน่วยงาน หรือชื่อผู้ดูแล"
                   className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 />
               </div>
@@ -438,7 +507,7 @@ export function AssetFormModal({
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-[var(--border)] bg-[var(--card)] sticky bottom-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="h-11 px-5 rounded-[2px] border border-[var(--border)] bg-white text-[14px] font-medium text-[var(--foreground)] hover:bg-[var(--card)] transition-colors"
             >
               ยกเลิก
