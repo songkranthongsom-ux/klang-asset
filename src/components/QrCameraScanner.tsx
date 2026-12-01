@@ -1,6 +1,8 @@
 import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, ImageUp, QrCode, VideoOff } from 'lucide-react';
+import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
+import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
+import { Camera, Flashlight, FlashlightOff, ImageUp, QrCode, VideoOff, ZoomIn } from 'lucide-react';
 
 interface BarcodeDetectorLike {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
@@ -12,6 +14,21 @@ declare global {
   }
 }
 
+// Configure zxing-wasm to load the bundled WASM binary directly from our app origin
+let zxingPrepared = false;
+function ensureZXingPrepared() {
+  if (zxingPrepared) return;
+  zxingPrepared = true;
+  prepareZXingModule({
+    overrides: {
+      locateFile: (path: string) => {
+        if (path.endsWith('.wasm')) return zxingWasmUrl;
+        return path;
+      },
+    },
+  });
+}
+
 interface QrCameraScannerProps {
   onDecoded: (rawText: string) => void;
   compact?: boolean;
@@ -19,7 +36,56 @@ interface QrCameraScannerProps {
   onCancel?: () => void;
 }
 
-function tryJsQrOnRegion(
+/**
+ * Enhances local contrast on glossy / faded thermal-printed stickers
+ * so small QR modules stand out sharply for both ZXing and jsQR.
+ */
+function enhanceContrast(imageData: ImageData): ImageData {
+  const data = imageData.data;
+  let min = 255;
+  let max = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    if (lum < min) min = lum;
+    if (lum > max) max = lum;
+  }
+  const range = Math.max(1, max - min);
+  if (range < 220) {
+    const scale = 255 / range;
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+      const stretched = Math.max(0, Math.min(255, Math.round((lum - min) * scale)));
+      data[i] = stretched;
+      data[i + 1] = stretched;
+      data[i + 2] = stretched;
+    }
+  }
+  return imageData;
+}
+
+async function decodeImageDataWithZXing(
+  imageData: ImageData,
+  tryHarder: boolean
+): Promise<string | null> {
+  try {
+    ensureZXingPrepared();
+    const results = await readBarcodes(imageData, {
+      formats: ['QRCode', 'MicroQRCode', 'DataMatrix', 'Code128', 'Code39'],
+      tryHarder,
+      tryRotate: true,
+      tryInvert: true,
+      tryDenoise: tryHarder,
+      tryDownscale: true,
+      maxNumberOfSymbols: 1,
+    });
+    const text = results.find((r) => r.text)?.text;
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+async function decodeCanvasRegion(
   ctx: CanvasRenderingContext2D,
   canvas: HTMLCanvasElement,
   source: HTMLVideoElement | HTMLImageElement,
@@ -27,8 +93,10 @@ function tryJsQrOnRegion(
   sy: number,
   sw: number,
   sh: number,
-  maxDim: number
-): string | null {
+  maxDim: number,
+  tryHarder: boolean,
+  applyContrastBoost = false
+): Promise<string | null> {
   if (sw <= 0 || sh <= 0) return null;
   const scale = Math.min(1, maxDim / Math.max(sw, sh));
   const dw = Math.max(1, Math.round(sw * scale));
@@ -36,25 +104,33 @@ function tryJsQrOnRegion(
   canvas.width = dw;
   canvas.height = dh;
   ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dw, dh);
-  const imageData = ctx.getImageData(0, 0, dw, dh);
-  const decoded = jsQR(imageData.data, dw, dh, { inversionAttempts: 'attemptBoth' });
-  return decoded?.data || null;
+  const rawImageData = ctx.getImageData(0, 0, dw, dh);
+  const imageData = applyContrastBoost ? enhanceContrast(rawImageData) : rawImageData;
+
+  // 1. Industrial ZXing-C++ WASM decoder (best on small/glossy/tilted thermal stickers)
+  const zxingHit = await decodeImageDataWithZXing(imageData, tryHarder);
+  if (zxingHit) return zxingHit;
+
+  // 2. Fallback to jsQR
+  const jsQrHit = jsQR(imageData.data, dw, dh, { inversionAttempts: 'attemptBoth' });
+  return jsQrHit?.data || null;
 }
 
-async function decodeImageElement(img: HTMLImageElement): Promise<string | null> {
-  // 1. Try native hardware-accelerated BarcodeDetector first when supported
+async function decodeUploadedImage(img: HTMLImageElement): Promise<string | null> {
+  // 1. Native hardware BarcodeDetector first if available
   if (typeof window !== 'undefined' && window.BarcodeDetector) {
     try {
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const detector = new window.BarcodeDetector({
+        formats: ['qr_code', 'data_matrix', 'code_128', 'code_39'],
+      });
       const results = await detector.detect(img);
       const val = results.find((r) => r.rawValue)?.rawValue;
       if (val) return val;
     } catch {
-      // Fall through to jsQR
+      // fall through
     }
   }
 
-  // 2. jsQR multi-region pass (full image + center crop + top-right crop for hospital/asset stickers)
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
@@ -62,15 +138,17 @@ async function decodeImageElement(img: HTMLImageElement): Promise<string | null>
   const w = img.naturalWidth;
   const h = img.naturalHeight;
 
-  const regions: Array<[number, number, number, number, number]> = [
-    [0, 0, w, h, 1000], // full image
-    [Math.round(w * 0.5), 0, Math.round(w * 0.5), Math.round(h * 0.65), 800], // top-right sticker corner
-    [Math.round(w * 0.18), Math.round(h * 0.18), Math.round(w * 0.64), Math.round(h * 0.64), 800], // center
-    [0, 0, w, h, 1600], // high-res full image
+  // Multi-region scan: full image, top-right corner (hospital stickers), center, and contrast-boosted
+  const passes: Array<[number, number, number, number, number, boolean]> = [
+    [0, 0, w, h, 1400, false],
+    [Math.round(w * 0.5), 0, Math.round(w * 0.5), Math.round(h * 0.65), 1000, false],
+    [Math.round(w * 0.5), 0, Math.round(w * 0.5), Math.round(h * 0.65), 1000, true],
+    [Math.round(w * 0.15), Math.round(h * 0.15), Math.round(w * 0.7), Math.round(h * 0.7), 1000, true],
+    [0, 0, w, h, 1600, true],
   ];
 
-  for (const [sx, sy, sw, sh, maxDim] of regions) {
-    const found = tryJsQrOnRegion(ctx, canvas, img, sx, sy, sw, sh, maxDim);
+  for (const [sx, sy, sw, sh, maxDim, boost] of passes) {
+    const found = await decodeCanvasRegion(ctx, canvas, img, sx, sy, sw, sh, maxDim, true, boost);
     if (found) return found;
   }
   return null;
@@ -90,10 +168,17 @@ export function QrCameraScanner({
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const mobileCameraInputRef = useRef<HTMLInputElement | null>(null);
   const isScanningRef = useRef(false);
+  const tickCountRef = useRef(0);
 
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [decodingPhoto, setDecodingPhoto] = useState(false);
+
+  // Camera zoom & torch controls (huge help for tiny ~1.5cm thermal asset stickers)
+  const [zoomRange, setZoomRange] = useState<{ min: number; max: number } | null>(null);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
 
   const stopScanner = () => {
     isScanningRef.current = false;
@@ -111,12 +196,19 @@ export function QrCameraScanner({
       videoRef.current.srcObject = null;
     }
     setScanning(false);
+    setZoomRange(null);
+    setZoomLevel(1);
+    setTorchSupported(false);
+    setTorchOn(false);
   };
 
   useEffect(() => {
+    ensureZXingPrepared();
     if (typeof window !== 'undefined' && window.BarcodeDetector) {
       try {
-        detectorRef.current = new window.BarcodeDetector({ formats: ['qr_code'] });
+        detectorRef.current = new window.BarcodeDetector({
+          formats: ['qr_code', 'data_matrix', 'code_128', 'code_39'],
+        });
       } catch {
         detectorRef.current = null;
       }
@@ -126,11 +218,51 @@ export function QrCameraScanner({
     };
   }, []);
 
+  const handleSuccess = (rawText: string) => {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(70);
+      } catch {
+        // ignore
+      }
+    }
+    stopScanner();
+    onDecoded(rawText);
+  };
+
+  const applyCameraZoom = async (nextZoom: number) => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || !zoomRange) return;
+    const clamped = Math.max(zoomRange.min, Math.min(zoomRange.max, nextZoom));
+    try {
+      await track.applyConstraints({
+        advanced: [{ zoom: clamped } as MediaTrackConstraintSet],
+      });
+      setZoomLevel(clamped);
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      // ignore
+    }
+  };
+
   const scheduleNextFrame = () => {
     if (!isScanningRef.current) return;
     scanTimerRef.current = window.setTimeout(() => {
       void scanTick();
-    }, 160);
+    }, 150);
   };
 
   const scanTick = async () => {
@@ -140,44 +272,68 @@ export function QrCameraScanner({
     if (!video || !canvas || !streamRef.current) return;
 
     if (video.readyState >= video.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0) {
-      // 1. Native BarcodeDetector (fast on Android Chrome)
+      tickCountRef.current += 1;
+
+      // 1. Native hardware BarcodeDetector (instant on Android Chrome)
       if (detectorRef.current) {
         try {
           const results = await detectorRef.current.detect(video);
           const raw = results.find((r) => r.rawValue)?.rawValue;
           if (raw) {
-            stopScanner();
-            onDecoded(raw);
+            handleSuccess(raw);
             return;
           }
         } catch {
-          // fall back to jsQR
+          // continue to ZXing-WASM
         }
       }
 
-      // 2. jsQR fallback (iOS Safari, Firefox, Desktop) — center crop + full frame
+      // 2. ZXing-C++ WASM + jsQR on high-res tight center crop (preserves tiny sticker pixels!)
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (ctx) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
+        const useBoost = tickCountRef.current % 2 === 0;
 
-        // First scan zoomed center square (best for small physical asset stickers)
-        const cropSize = Math.round(Math.min(vw, vh) * 0.7);
+        // Tight 55% center square at near-native resolution (best for small ~1.5cm QR stickers)
+        const cropSize = Math.round(Math.min(vw, vh) * 0.58);
         const cx = Math.round((vw - cropSize) / 2);
         const cy = Math.round((vh - cropSize) / 2);
-        const centerHit = tryJsQrOnRegion(ctx, canvas, video, cx, cy, cropSize, cropSize, 520);
+        const centerHit = await decodeCanvasRegion(
+          ctx,
+          canvas,
+          video,
+          cx,
+          cy,
+          cropSize,
+          cropSize,
+          900,
+          true,
+          useBoost
+        );
         if (centerHit) {
-          stopScanner();
-          onDecoded(centerHit);
+          handleSuccess(centerHit);
           return;
         }
 
-        // Then scan downscaled full frame
-        const fullHit = tryJsQrOnRegion(ctx, canvas, video, 0, 0, vw, vh, 640);
-        if (fullHit) {
-          stopScanner();
-          onDecoded(fullHit);
-          return;
+        // Every 3rd tick, also scan full frame in case QR is slightly off-center
+        if (tickCountRef.current % 3 === 0) {
+          const fullHit = await decodeCanvasRegion(
+            ctx,
+            canvas,
+            video,
+            0,
+            0,
+            vw,
+            vh,
+            960,
+            false,
+            false
+          );
+          if (fullHit) {
+            handleSuccess(fullHit);
+            return;
+          }
         }
       }
     }
@@ -200,30 +356,55 @@ export function QrCameraScanner({
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
           },
           audio: false,
         });
       } catch {
-        // Fallback for devices that reject facingMode/resolution constraints
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
 
-      // Best-effort continuous autofocus for close-up asset stickers
+      // Inspect camera capabilities for autofocus, zoom, and torch
       const [videoTrack] = stream.getVideoTracks();
-      if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
-        try {
-          await videoTrack.applyConstraints({
-            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
-          });
-        } catch {
-          // ignore unsupported focus constraint
+      if (videoTrack) {
+        const caps =
+          typeof videoTrack.getCapabilities === 'function'
+            ? (videoTrack.getCapabilities() as MediaTrackCapabilities & {
+                zoom?: { min: number; max: number };
+                torch?: boolean;
+              })
+            : null;
+
+        const advancedConstraints: Record<string, unknown>[] = [];
+        advancedConstraints.push({ focusMode: 'continuous' });
+
+        if (caps?.zoom && caps.zoom.max > caps.zoom.min) {
+          setZoomRange({ min: caps.zoom.min, max: caps.zoom.max });
+          // Auto-set gentle 1.8x zoom so small stickers stay sharp at ~15-20cm focus distance
+          const idealZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.8));
+          setZoomLevel(idealZoom);
+          advancedConstraints.push({ zoom: idealZoom });
+        }
+
+        if (caps?.torch) {
+          setTorchSupported(true);
+        }
+
+        if (typeof videoTrack.applyConstraints === 'function') {
+          try {
+            await videoTrack.applyConstraints({
+              advanced: advancedConstraints as MediaTrackConstraintSet[],
+            });
+          } catch {
+            // ignore unsupported constraints
+          }
         }
       }
 
       streamRef.current = stream;
       isScanningRef.current = true;
+      tickCountRef.current = 0;
       setScanning(true);
 
       const video = videoRef.current;
@@ -267,13 +448,12 @@ export function QrCameraScanner({
       const img = new Image();
       img.onload = async () => {
         try {
-          const decoded = await decodeImageElement(img);
+          const decoded = await decodeUploadedImage(img);
           if (decoded) {
-            stopScanner();
-            onDecoded(decoded);
+            handleSuccess(decoded);
           } else {
             setScanError(
-              'ไม่พบรหัส QR ในภาพที่ถ่าย กรุณาขยับกล้องให้ใกล้และคมชัดขึ้นตรงบริเวณ QR Code แล้วลองใหม่'
+              'ไม่พบรหัส QR ในภาพที่ถ่าย กรุณาซูมเข้าไปใกล้ตัว QR Code ให้คมชัดและไม่สะท้อนแสง แล้วลองใหม่'
             );
           }
         } finally {
@@ -300,37 +480,95 @@ export function QrCameraScanner({
             playsInline
             muted
             autoPlay
-            className={`w-full object-cover ${compact ? 'aspect-[4/3] max-h-64' : 'aspect-[4/3]'}`}
+            className={`w-full object-cover ${compact ? 'aspect-[4/3] max-h-72' : 'aspect-[4/3]'}`}
           />
           <canvas ref={canvasRef} className="hidden" />
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="w-44 h-44 border-2 border-[var(--highlight)] shadow-[0_0_0_9999px_rgba(22,29,40,0.35)]" />
+            <div className="w-40 h-40 border-2 border-[var(--highlight)] shadow-[0_0_0_9999px_rgba(22,29,40,0.4)]" />
           </div>
-          <div className="p-3 bg-white border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-              นำ QR Code ให้อยู่ในกรอบสีส้ม...
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => mobileCameraInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[2px] border border-[var(--border)] text-[12px] font-medium text-[var(--foreground)] hover:bg-[var(--card)]"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>ถ่ายภาพ QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  stopScanner();
-                  onCancel?.();
-                }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[2px] border border-[var(--border)] text-[12px] font-medium text-[var(--foreground)] hover:bg-[var(--card)]"
-              >
-                <VideoOff className="w-3.5 h-3.5" />
-                <span>หยุดสแกน</span>
-              </button>
+
+          {/* Zoom & Torch overlay controls for tiny asset stickers */}
+          <div className="p-3 bg-white border-t border-[var(--border)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                ถือห่างป้าย ~15 ซม. ให้ QR อยู่ในกรอบสีส้ม
+              </span>
+              <div className="flex items-center gap-1.5">
+                {torchSupported && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleTorch()}
+                    className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] border text-[12px] font-medium ${
+                      torchOn
+                        ? 'border-[var(--highlight)] bg-[var(--highlight)] text-white'
+                        : 'border-[var(--border)] bg-white text-[var(--foreground)]'
+                    }`}
+                    title="เปิด/ปิดไฟฉาย"
+                  >
+                    {torchOn ? (
+                      <FlashlightOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Flashlight className="w-3.5 h-3.5" />
+                    )}
+                    <span>ไฟฉาย</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => mobileCameraInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] border border-[var(--border)] text-[12px] font-medium text-[var(--foreground)] hover:bg-[var(--card)]"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>ถ่ายภาพ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopScanner();
+                    onCancel?.();
+                  }}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-[2px] border border-[var(--border)] text-[12px] font-medium text-[var(--foreground)] hover:bg-[var(--card)]"
+                >
+                  <VideoOff className="w-3.5 h-3.5" />
+                  <span>หยุด</span>
+                </button>
+              </div>
             </div>
+
+            {zoomRange && (
+              <div className="flex items-center gap-2 pt-1 border-t border-[var(--border)]">
+                <ZoomIn className="w-3.5 h-3.5 text-[var(--muted-foreground)] shrink-0" />
+                <span className="font-mono text-[11px] text-[var(--muted-foreground)] shrink-0">
+                  ซูม {zoomLevel.toFixed(1)}x
+                </span>
+                <input
+                  type="range"
+                  min={zoomRange.min}
+                  max={Math.min(zoomRange.max, 5)}
+                  step={0.1}
+                  value={zoomLevel}
+                  onChange={(e) => void applyCameraZoom(Number(e.target.value))}
+                  aria-label="ปรับระดับการซูมกล้อง"
+                  className="flex-1 accent-[var(--primary)]"
+                />
+                {[1, 2, 3].map((preset) =>
+                  preset <= zoomRange.max ? (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => void applyCameraZoom(preset)}
+                      className={`h-6 px-2 rounded-[2px] font-mono text-[10px] border ${
+                        Math.abs(zoomLevel - preset) < 0.25
+                          ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                          : 'bg-white text-[var(--foreground)] border-[var(--border)]'
+                      }`}
+                    >
+                      {preset}x
+                    </button>
+                  ) : null
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -346,7 +584,7 @@ export function QrCameraScanner({
                 {decodingPhoto ? 'กำลังถอดรหัส QR จากภาพ...' : 'พร้อมสแกน QR Code จากป้ายครุภัณฑ์'}
               </p>
               <p className="text-[12px] text-[var(--muted-foreground)]">
-                รองรับทั้งกล้องสแกนสดบนมือถือ/โน้ตบุ๊ก หรือถ่ายภาพสติกเกอร์ QR โดยตรง
+                ใช้ตัวถอดรหัส ZXing-WASM ความแม่นยำสูง รองรับป้ายสติกเกอร์ขนาดเล็กและการซูมกล้อง
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
