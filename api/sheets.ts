@@ -317,6 +317,36 @@ function isDataImageUrl(url: string | undefined): boolean {
   return Boolean(url && url.startsWith('data:image/'));
 }
 
+async function uploadViaAppsScriptWebhook(
+  webhookUrl: string,
+  fileName: string,
+  mimeType: string,
+  base64Data: string,
+  folderId: string | undefined
+): Promise<{ fileId: string; photoUrl: string }> {
+  const res = await fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName, mimeType, base64: base64Data, folderId }),
+  });
+  const text = await res.text();
+  let parsed: { fileId?: string; photoUrl?: string; error?: string } = {};
+  try {
+    parsed = JSON.parse(text) as { fileId?: string; photoUrl?: string; error?: string };
+  } catch {
+    throw new Error(`Apps Script webhook returned non-JSON (${res.status})`);
+  }
+  if (!res.ok || parsed.error || !parsed.fileId) {
+    throw new Error(parsed.error || `Apps Script webhook failed (${res.status})`);
+  }
+  return {
+    fileId: parsed.fileId,
+    photoUrl:
+      parsed.photoUrl ||
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(parsed.fileId)}&sz=w1000`,
+  };
+}
+
 async function uploadDataUrlToDriveServer(
   dataUrl: string,
   baseName: string,
@@ -330,6 +360,13 @@ async function uploadDataUrlToDriveServer(
   const safeName = baseName.replace(/[^a-zA-Z0-9ก-๙._-]/g, '_').slice(0, 60) || 'asset-photo';
   const fileName = `${safeName}_${Date.now()}.${ext}`;
 
+  // Option A: If Apps Script Drive upload webhook is configured, use it (works with personal Gmail My Drive quota!)
+  const webhookUrl = process.env.GOOGLE_DRIVE_UPLOAD_WEBHOOK_URL?.trim();
+  if (webhookUrl) {
+    return uploadViaAppsScriptWebhook(webhookUrl, fileName, mimeType, base64Data || '', folderId);
+  }
+
+  // Option B: Direct Google Drive API v3 multipart upload using raw binary bytes (official spec)
   const metadata: Record<string, unknown> = { name: fileName, mimeType };
   if (folderId) {
     metadata.parents = [folderId];
@@ -339,12 +376,12 @@ async function uploadDataUrlToDriveServer(
   const metaPart = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(
       metadata
-    )}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\nContent-Transfer-Encoding: base64\r\n\r\n`,
+    )}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
     'utf-8'
   );
-  const bodyPart = Buffer.from(base64Data || '', 'utf-8');
+  const binaryImagePart = Buffer.from(base64Data || '', 'base64');
   const closingPart = Buffer.from(`\r\n--${boundary}--`, 'utf-8');
-  const multipartBody = Buffer.concat([metaPart, bodyPart, closingPart]);
+  const multipartBody = Buffer.concat([metaPart, binaryImagePart, closingPart]);
 
   const uploaded = await fetchJson<{ id: string }>(
     `${DRIVE_UPLOAD_API}?uploadType=multipart&supportsAllDrives=true&fields=id`,
@@ -573,8 +610,13 @@ export async function POST(request: Request): Promise<Response> {
           syncedAssets.push({ ...item, photoUrl: url });
         } catch (err) {
           console.error('[api/sheets POST] Drive upload failed:', err);
-          driveWarning =
-            'อัปโหลดรูปขึ้น Google Drive ไม่สำเร็จ (กรุณาแชร์โฟลเดอร์ Google Drive ให้ GOOGLE_CLIENT_EMAIL เป็น Editor และตั้งค่า GOOGLE_DRIVE_FOLDER_ID ใน Vercel)';
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          if (rawMsg.toLowerCase().includes('storage quota')) {
+            driveWarning =
+              'อัปโหลดรูปเข้า Google Drive ไม่ได้: Service Account ไม่มีพื้นที่เก็บไฟล์ใน My Drive ส่วนตัว (ต้องใช้ Shared Drive หรือตั้งค่า GOOGLE_DRIVE_UPLOAD_WEBHOOK_URL ผ่าน Apps Script)';
+          } else {
+            driveWarning = `อัปโหลดรูปขึ้น Google Drive ไม่สำเร็จ: ${rawMsg}`;
+          }
           syncedAssets.push(item);
         }
       } else {

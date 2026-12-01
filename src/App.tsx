@@ -806,8 +806,10 @@ export default function App() {
       );
       if (result.driveWarning) {
         setSyncError(result.driveWarning);
+        showToast(result.driveWarning);
+      } else {
+        showToast(`ซิงค์ขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
       }
-      showToast(`ซิงค์ขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
     } catch (err) {
       handleApiError(err, 'ไม่สามารถเขียนข้อมูลลง Google Sheets ได้');
     } finally {
