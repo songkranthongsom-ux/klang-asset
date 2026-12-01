@@ -195,10 +195,10 @@ export function AssetDetailDrawer({
 
             <div>
               <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--muted-foreground)] block">
-                หมายเลขซีเรียล
+                ID Asset
               </span>
               <span className="font-mono text-[13px] text-[var(--foreground)] mt-1 block">
-                {asset.serialNumber}
+                {asset.code}
               </span>
             </div>
 

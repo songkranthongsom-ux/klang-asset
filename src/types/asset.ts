@@ -36,9 +36,15 @@ export interface DepartmentOption {
   label: string;
 }
 
+export interface LocationOption {
+  key: string;
+  label: string;
+}
+
 export interface OrganizationSettings {
   categories: CategoryOption[];
   departments: DepartmentOption[];
+  locations: LocationOption[];
 }
 
 export interface Asset {

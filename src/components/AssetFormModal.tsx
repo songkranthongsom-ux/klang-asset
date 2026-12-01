@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { QrCode, X } from 'lucide-react';
 import {
   Asset,
   AssetCategory,
@@ -8,17 +8,20 @@ import {
   AssetStatus,
   CategoryOption,
   DepartmentOption,
+  LocationOption,
 } from '../types/asset';
 import {
   CONDITION_LABELS,
   DEFAULT_CATEGORIES,
   DEFAULT_DEPARTMENTS,
+  DEFAULT_LOCATIONS,
   STATUS_LABELS,
-  generateNextAssetCode,
+  extractAssetIdFromQr,
   getCurrentThaiFiscalYear,
   validateAssetInput,
 } from '../utils/assetLogic';
 import { PhotoCaptureControl } from './PhotoCaptureControl';
+import { QrCameraScanner } from './QrCameraScanner';
 
 interface AssetFormModalProps {
   isOpen: boolean;
@@ -26,22 +29,25 @@ interface AssetFormModalProps {
   existingAssets: Asset[];
   categories?: CategoryOption[];
   departments?: DepartmentOption[];
+  locations?: LocationOption[];
   onClose: () => void;
   onSave: (input: AssetFormInput, editingId?: string) => void;
 }
 
+const CUSTOM_LOCATION_VALUE = '__custom__';
+
 function createInitialForm(
   editingAsset: Asset | null,
-  existingAssets: Asset[],
   categories: CategoryOption[],
-  departments: DepartmentOption[]
+  departments: DepartmentOption[],
+  locations: LocationOption[]
 ): AssetFormInput {
   if (editingAsset) {
     return {
       code: editingAsset.code,
       name: editingAsset.name,
       category: editingAsset.category,
-      serialNumber: editingAsset.serialNumber,
+      serialNumber: editingAsset.serialNumber || '',
       location: editingAsset.location,
       department: editingAsset.department,
       holder: editingAsset.holder,
@@ -54,20 +60,17 @@ function createInitialForm(
     };
   }
 
-  const currentYear = String(new Date().getFullYear());
-  const currentFiscalYear = getCurrentThaiFiscalYear();
-
   return {
-    code: generateNextAssetCode(existingAssets, currentYear),
+    code: '',
     name: '',
     category: categories[0]?.key || 'it',
     serialNumber: '',
-    location: '',
+    location: locations[0]?.label || '',
     department: departments[0]?.label || '',
     holder: 'จัดเก็บภายในหน่วยงาน',
     status: 'available',
     condition: 'excellent',
-    purchaseYear: currentFiscalYear,
+    purchaseYear: getCurrentThaiFiscalYear(),
     purchaseValue: 0,
     photoUrl: '',
     notes: '',
@@ -80,25 +83,31 @@ export function AssetFormModal({
   existingAssets,
   categories = DEFAULT_CATEGORIES,
   departments = DEFAULT_DEPARTMENTS,
+  locations = DEFAULT_LOCATIONS,
   onClose,
   onSave,
 }: AssetFormModalProps) {
   const [form, setForm] = useState<AssetFormInput>(() =>
-    createInitialForm(editingAsset, existingAssets, categories, departments)
+    createInitialForm(editingAsset, categories, departments, locations)
   );
   const [errors, setErrors] = useState<Partial<Record<keyof AssetFormInput, string>>>({});
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [useCustomLocation, setUseCustomLocation] = useState(false);
   const initialSnapshotRef = useRef<string>('');
 
   useEffect(() => {
     if (isOpen) {
-      const initial = createInitialForm(editingAsset, existingAssets, categories, departments);
+      const initial = createInitialForm(editingAsset, categories, departments, locations);
       setForm(initial);
       initialSnapshotRef.current = JSON.stringify(initial);
       setErrors({});
       setShowDiscardConfirm(false);
+      setShowQrScanner(false);
+      const inPresetList = locations.some((l) => l.label === initial.location);
+      setUseCustomLocation(Boolean(initial.location && !inPresetList));
     }
-    // Intentionally omit existingAssets/categories/departments so background syncs don't wipe user input while typing
+    // Intentionally omit existingAssets/categories/departments/locations so background syncs don't wipe user input while typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, editingAsset?.id]);
 
@@ -116,7 +125,9 @@ export function AssetFormModal({
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showDiscardConfirm) {
+        if (showQrScanner) {
+          setShowQrScanner(false);
+        } else if (showDiscardConfirm) {
           setShowDiscardConfirm(false);
         } else {
           requestClose();
@@ -128,6 +139,15 @@ export function AssetFormModal({
   });
 
   if (!isOpen) return null;
+
+  const handleQrDecoded = (rawText: string) => {
+    const extracted = extractAssetIdFromQr(rawText);
+    if (extracted) {
+      setForm((prev) => ({ ...prev, code: extracted }));
+      setErrors((prev) => ({ ...prev, code: undefined }));
+    }
+    setShowQrScanner(false);
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -213,52 +233,48 @@ export function AssetFormModal({
         <form onSubmit={handleSubmit} noValidate className="overflow-y-auto flex-1">
           <div className="p-6 space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div>
+              {/* ID Asset + QR Code Scan button */}
+              <div className="md:col-span-2 space-y-2.5">
                 <label
                   htmlFor="asset-code"
-                  className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)] mb-1.5"
+                  className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)]"
                 >
-                  รหัสครุภัณฑ์ *
+                  ID Asset *
                 </label>
-                <input
-                  id="asset-code"
-                  type="text"
-                  value={form.code}
-                  onChange={(e) => {
-                    setForm((prev) => ({ ...prev, code: e.target.value }));
-                    setErrors((prev) => ({ ...prev, code: undefined }));
-                  }}
-                  placeholder="AST-2026-011"
-                  className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-                />
-                {errors.code && (
-                  <p role="alert" className="mt-1.5 text-[12px] text-[#b91c1c]">
-                    {errors.code}
-                  </p>
-                )}
-              </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="asset-code"
+                    type="text"
+                    value={form.code}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, code: e.target.value }));
+                      setErrors((prev) => ({ ...prev, code: undefined }));
+                    }}
+                    placeholder="สแกน QR Code หรือกรอก เช่น 002300005195"
+                    className="flex-1 h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowQrScanner((prev) => !prev)}
+                    className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-[2px] bg-[var(--primary)] text-white text-[13px] font-medium hover:bg-[#122a52] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>{showQrScanner ? 'ปิดกล้องสแกน' : 'สแกน QR ป้ายครุภัณฑ์'}</span>
+                  </button>
+                </div>
 
-              <div>
-                <label
-                  htmlFor="asset-serial"
-                  className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)] mb-1.5"
-                >
-                  หมายเลขซีเรียล (S/N) *
-                </label>
-                <input
-                  id="asset-serial"
-                  type="text"
-                  value={form.serialNumber}
-                  onChange={(e) => {
-                    setForm((prev) => ({ ...prev, serialNumber: e.target.value }));
-                    setErrors((prev) => ({ ...prev, serialNumber: undefined }));
-                  }}
-                  placeholder="เช่น SN-994218-TH"
-                  className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-                />
-                {errors.serialNumber && (
-                  <p role="alert" className="mt-1.5 text-[12px] text-[#b91c1c]">
-                    {errors.serialNumber}
+                {showQrScanner && (
+                  <QrCameraScanner
+                    compact
+                    autoStart
+                    onDecoded={handleQrDecoded}
+                    onCancel={() => setShowQrScanner(false)}
+                  />
+                )}
+
+                {errors.code && (
+                  <p role="alert" className="text-[12px] text-[#b91c1c]">
+                    {errors.code}
                   </p>
                 )}
               </div>
@@ -268,7 +284,7 @@ export function AssetFormModal({
                   htmlFor="asset-name"
                   className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)] mb-1.5"
                 >
-                  ชื่อรายการครุภัณฑ์ / รุ่นอุปกรณ์ *
+                  ชื่อรายการครุภัณฑ์ / ยี่ห้อ-รุ่น *
                 </label>
                 <input
                   id="asset-name"
@@ -278,7 +294,7 @@ export function AssetFormModal({
                     setForm((prev) => ({ ...prev, name: e.target.value }));
                     setErrors((prev) => ({ ...prev, name: undefined }));
                   }}
-                  placeholder="เช่น โน้ตบุ๊ก Dell Latitude 7450 14 นิ้ว"
+                  placeholder="เช่น Notebook Lenovo ThinkStation L14 Gen2"
                   className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 />
                 {errors.name && (
@@ -370,26 +386,55 @@ export function AssetFormModal({
                 )}
               </div>
 
-              <div>
+              {/* Location Selector + Custom option */}
+              <div className="space-y-2">
                 <label
-                  htmlFor="asset-location"
-                  className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)] mb-1.5"
+                  htmlFor="asset-location-select"
+                  className="block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted-foreground)]"
                 >
                   สถานที่จัดเก็บ / จุดใช้งาน *
                 </label>
-                <input
-                  id="asset-location"
-                  type="text"
-                  value={form.location}
+                <select
+                  id="asset-location-select"
+                  value={useCustomLocation ? CUSTOM_LOCATION_VALUE : form.location}
                   onChange={(e) => {
-                    setForm((prev) => ({ ...prev, location: e.target.value }));
+                    const val = e.target.value;
+                    if (val === CUSTOM_LOCATION_VALUE) {
+                      setUseCustomLocation(true);
+                      setForm((prev) => ({ ...prev, location: '' }));
+                    } else {
+                      setUseCustomLocation(false);
+                      setForm((prev) => ({ ...prev, location: val }));
+                    }
                     setErrors((prev) => ({ ...prev, location: undefined }));
                   }}
-                  placeholder="เช่น ห้องปฏิบัติการ ชั้น 3"
-                  className="w-full h-11 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-                />
+                  className="w-full h-11 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                >
+                  <option value="">-- เลือกสถานที่จัดเก็บ --</option>
+                  {locations.map((loc) => (
+                    <option key={loc.key} value={loc.label}>
+                      {loc.label}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_LOCATION_VALUE}>+ ระบุสถานที่เอง...</option>
+                </select>
+
+                {useCustomLocation && (
+                  <input
+                    id="asset-location-custom"
+                    type="text"
+                    value={form.location}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, location: e.target.value }));
+                      setErrors((prev) => ({ ...prev, location: undefined }));
+                    }}
+                    placeholder="พิมพ์ชื่อห้องหรือจุดจัดเก็บ..."
+                    className="w-full h-10 px-3.5 rounded-[2px] border border-[var(--primary)] bg-white text-[14px] text-[var(--foreground)] focus:outline-none"
+                  />
+                )}
+
                 {errors.location && (
-                  <p role="alert" className="mt-1.5 text-[12px] text-[#b91c1c]">
+                  <p role="alert" className="text-[12px] text-[#b91c1c]">
                     {errors.location}
                   </p>
                 )}

@@ -1050,7 +1050,7 @@ export default function App() {
         description:
           'กรุณาตรวจสอบรายละเอียดที่แก้ไขก่อนยืนยัน ระบบจะบันทึกประวัติและซิงค์ขึ้น Google Sheets ทันที',
         details: [
-          `รหัสครุภัณฑ์: ${input.code}`,
+          `ID Asset: ${input.code}`,
           `ชื่อรายการ: ${input.name}`,
           `หน่วยงานรับผิดชอบ: ${input.department}`,
           `สถานที่จัดเก็บ: ${input.location}`,
@@ -1078,17 +1078,17 @@ export default function App() {
       isOpen: true,
       title: `ยืนยันการลบครุภัณฑ์ ${asset.code}`,
       description:
-        'การลบครุภัณฑ์ไม่สามารถย้อนกลับได้ ระบบจะลบออกจากทะเบียนและซิงค์อัปเดตลง Google Sheets ทันที กรุณาพิมพ์เลขครุภัณฑ์เพื่อยืนยัน',
+        'การลบครุภัณฑ์ไม่สามารถย้อนกลับได้ ระบบจะลบออกจากทะเบียนและซิงค์อัปเดตลง Google Sheets ทันที กรุณาพิมพ์ ID Asset เพื่อยืนยัน',
       details: [
-        `รหัสครุภัณฑ์: ${asset.code}`,
+        `ID Asset: ${asset.code}`,
         `ชื่อรายการ: ${asset.name}`,
-        `หมายเลขซีเรียล: ${asset.serialNumber}`,
         `หน่วยงาน: ${asset.department}`,
+        `สถานที่จัดเก็บ: ${asset.location}`,
       ],
       confirmLabel: 'ยืนยันลบครุภัณฑ์ถาวร',
       variant: 'danger',
       requireConfirmText: asset.code,
-      requireConfirmLabel: `กรุณาพิมพ์เลขครุภัณฑ์ "${asset.code}" เพื่อยืนยันการลบ:`,
+      requireConfirmLabel: `กรุณาพิมพ์ ID Asset "${asset.code}" เพื่อยืนยันการลบ:`,
       onConfirm: async () => {
         const nextAssets = assets.filter((item) => item.id !== asset.id);
         setAssets(nextAssets);
@@ -1342,6 +1342,7 @@ export default function App() {
         existingAssets={assets}
         categories={orgSettings.categories}
         departments={orgSettings.departments}
+        locations={orgSettings.locations}
         onClose={() => {
           setIsFormOpen(false);
           setEditingAsset(null);

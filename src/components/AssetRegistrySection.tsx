@@ -132,7 +132,7 @@ export function AssetRegistrySection({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="ค้นหารหัส ชื่อ S/N ผู้ถือครอง..."
+                placeholder="ค้นหา ID Asset ชื่อ ผู้ดูแล สถานที่..."
                 aria-label="ค้นหาทะเบียนครุภัณฑ์"
                 className="w-full sm:w-64 h-10 pl-9 pr-3 rounded-[2px] border border-[var(--border)] bg-white text-[13px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
               />
@@ -173,7 +173,7 @@ export function AssetRegistrySection({
           <div className="border-t border-[var(--border)]">
             {/* Desktop column headers */}
             <div className="hidden md:grid grid-cols-12 gap-4 py-3 border-b border-[var(--border)] text-[12px] font-medium text-[var(--muted-foreground)]">
-              <div className="col-span-2">รหัส / หมวดหมู่</div>
+              <div className="col-span-2">ID Asset / หมวดหมู่</div>
               <div className="col-span-4">รายการครุภัณฑ์ / สถานที่</div>
               <div className="col-span-2">ผู้ถือครอง</div>
               <div className="col-span-2">สถานะ / สภาพ</div>
@@ -232,7 +232,7 @@ export function AssetRegistrySection({
                       {asset.name}
                     </button>
                     <div className="text-[12px] text-[var(--muted-foreground)] truncate mt-0.5">
-                      {asset.location} · S/N {asset.serialNumber}
+                      {asset.location}
                     </div>
                   </div>
                 </div>

@@ -1,13 +1,14 @@
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import jsQR from 'jsqr';
-import { Camera, CheckCircle2, ImageUp, QrCode, Search, VideoOff } from 'lucide-react';
+import { FormEvent, useEffect, useState } from 'react';
+import { CheckCircle2, Search } from 'lucide-react';
 import { Asset, AssetCondition } from '../types/asset';
 import {
   CONDITION_LABELS,
   STATUS_LABELS,
   CheckInOutPayload,
+  extractAssetIdFromQr,
 } from '../utils/assetLogic';
 import { PhotoCaptureControl } from './PhotoCaptureControl';
+import { QrCameraScanner } from './QrCameraScanner';
 
 interface QrScannerSectionProps {
   assets: Asset[];
@@ -24,13 +25,6 @@ export function QrScannerSection({
   onCompleteAction,
   onShowQr,
 }: QrScannerSectionProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const qrImageInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [scanning, setScanning] = useState(false);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
@@ -75,142 +69,45 @@ export function QrScannerSection({
     setFormError(null);
   }, [selectedAsset?.id]);
 
-  const stopScanner = () => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    setScanning(false);
-  };
-
-  useEffect(() => {
-    return () => {
-      stopScanner();
-    };
-  }, []);
-
   const resolveScannedCode = (rawCode: string): boolean => {
-    const cleaned = rawCode.trim().toLowerCase();
+    const extracted = extractAssetIdFromQr(rawCode);
+    const cleaned = extracted.toLowerCase();
+    const rawLower = rawCode.trim().toLowerCase();
     if (!cleaned) return false;
 
     const exactMatch = assets.find(
       (a) =>
         a.code.toLowerCase() === cleaned ||
-        a.serialNumber.toLowerCase() === cleaned ||
-        a.id.toLowerCase() === cleaned
+        a.code.toLowerCase() === rawLower ||
+        a.id.toLowerCase() === cleaned ||
+        (a.serialNumber && a.serialNumber.toLowerCase() === cleaned)
     );
     const matched =
       exactMatch ||
-      assets.find((a) => a.code.trim() !== '' && cleaned.includes(a.code.toLowerCase()));
+      assets.find(
+        (a) =>
+          a.code.trim() !== '' &&
+          (cleaned.includes(a.code.toLowerCase()) || rawLower.includes(a.code.toLowerCase()))
+      );
 
     if (matched) {
       setSelectedAssetId(matched.id);
       setManualCode(matched.code);
       setScanError(null);
-      setScanMessage(`พบครุภัณฑ์ ${matched.code} — ${matched.name}`);
+      setScanMessage(`พบครุภัณฑ์ ID Asset: ${matched.code} — ${matched.name}`);
       setSuccessBanner(null);
       return true;
     }
 
-    setScanError(`ไม่พบครุภัณฑ์รหัส "${rawCode.trim()}" ในทะเบียนปัจจุบัน`);
+    setManualCode(extracted);
+    setScanError(`ไม่พบครุภัณฑ์ ID Asset "${extracted}" ในทะเบียนปัจจุบัน`);
     return false;
-  };
-
-  const scanFrame = () => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas || !streamRef.current) return;
-
-    if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (ctx) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
-          inversionAttempts: 'dontInvert',
-        });
-        if (decoded?.data) {
-          resolveScannedCode(decoded.data);
-          stopScanner();
-          return;
-        }
-      }
-    }
-
-    rafRef.current = requestAnimationFrame(scanFrame);
-  };
-
-  const startLiveScanner = async () => {
-    setScanError(null);
-    setScanMessage(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setScanError('อุปกรณ์นี้ไม่รองรับการเปิดกล้องสแกนสด กรุณาอัปโหลดภาพ QR หรือกรอกรหัสครุภัณฑ์');
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setScanning(true);
-      requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play().then(() => {
-            rafRef.current = requestAnimationFrame(scanFrame);
-          });
-        }
-      });
-    } catch {
-      setScanError(
-        'ไม่สามารถเปิดกล้องเพื่อสแกน QR ได้ กรุณาอนุญาตสิทธิ์กล้อง หรือใช้ปุ่มอัปโหลดรูป QR / ค้นหารหัสด้านล่าง'
-      );
-    }
-  };
-
-  const handleQrImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setScanError(null);
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const decoded = jsQR(imageData.data, imageData.width, imageData.height);
-        if (decoded?.data) {
-          resolveScannedCode(decoded.data);
-        } else {
-          setScanError('ไม่พบรหัส QR ในรูปภาพที่เลือก กรุณาลองรูปที่คมชัดขึ้นหรือกรอกรหัสครุภัณฑ์โดยตรง');
-        }
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const handleManualLookup = (e: FormEvent) => {
     e.preventDefault();
     if (!manualCode.trim()) {
-      setScanError('กรุณากรอกรหัสครุภัณฑ์หรือหมายเลขซีเรียลก่อนค้นหา');
+      setScanError('กรุณากรอก ID Asset ก่อนค้นหา');
       return;
     }
     resolveScannedCode(manualCode);
@@ -270,76 +167,8 @@ export function QrScannerSection({
             </p>
           </div>
 
-          {/* Live Camera Viewport */}
-          <div className="border border-[var(--border)] bg-[var(--card)] rounded-[2px] overflow-hidden">
-            {scanning ? (
-              <div className="relative bg-[#161d28]">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  className="w-full aspect-[4/3] object-cover"
-                />
-                <canvas ref={canvasRef} className="hidden" />
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <div className="w-48 h-48 border-2 border-[var(--highlight)]" />
-                </div>
-                <div className="p-3 bg-white border-t border-[var(--border)] flex items-center justify-between">
-                  <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                    กำลังสแกนรหัส QR...
-                  </span>
-                  <button
-                    type="button"
-                    onClick={stopScanner}
-                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[2px] border border-[var(--border)] text-[12px] font-medium text-[var(--foreground)] hover:bg-[var(--card)]"
-                  >
-                    <VideoOff className="w-3.5 h-3.5" />
-                    <span>หยุดสแกน</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="p-6 text-center space-y-4">
-                <div className="w-14 h-14 mx-auto border border-[var(--border)] bg-white flex items-center justify-center text-[var(--primary)]">
-                  <QrCode className="w-7 h-7" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[15px] font-medium text-[var(--foreground)]">
-                    พร้อมเปิดกล้องสแกนรหัสครุภัณฑ์
-                  </p>
-                  <p className="text-[13px] text-[var(--muted-foreground)]">
-                    รองรับกล้องหลังมือถือ เว็บแคมโน้ตบุ๊ก หรืออัปโหลดภาพ QR Code
-                  </p>
-                </div>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={startLiveScanner}
-                    className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-[2px] bg-[var(--primary)] text-white text-[13px] font-medium hover:bg-[#122a52] transition-colors whitespace-nowrap"
-                  >
-                    <Camera className="w-4 h-4" />
-                    <span>เปิดกล้องสแกน QR</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => qrImageInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-[2px] border border-[var(--border)] bg-white text-[13px] font-medium text-[var(--foreground)] hover:bg-[var(--card)] transition-colors whitespace-nowrap"
-                  >
-                    <ImageUp className="w-4 h-4" />
-                    <span>อ่านจากรูปภาพ QR</span>
-                  </button>
-                </div>
-                <input
-                  ref={qrImageInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleQrImageUpload}
-                  className="hidden"
-                  aria-label="อัปโหลดภาพ QR Code เพื่อสแกน"
-                />
-              </div>
-            )}
-          </div>
+          {/* Mobile-Ready Live Camera & Photo QR Scanner */}
+          <QrCameraScanner onDecoded={(raw) => resolveScannedCode(raw)} />
 
           {/* Direct Code Lookup */}
           <form onSubmit={handleManualLookup} className="space-y-1.5">
@@ -347,7 +176,7 @@ export function QrScannerSection({
               htmlFor="manual-qr-input"
               className="block text-[12px] font-medium text-[var(--muted-foreground)]"
             >
-              หรือค้นหาด้วยรหัสครุภัณฑ์ / Serial
+              หรือค้นหาด้วย ID Asset
             </label>
             <div className="flex gap-2">
               <input
@@ -355,7 +184,7 @@ export function QrScannerSection({
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="เช่น AST-2026-002"
+                placeholder="เช่น 002300005195"
                 className="flex-1 h-10 px-3.5 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
               />
               <button
@@ -474,10 +303,7 @@ export function QrScannerSection({
                     {selectedAsset.name}
                   </h2>
                   <p className="text-[13px] text-[var(--muted-foreground)]">
-                    สถานะปัจจุบัน: <strong className="text-[var(--foreground)]">{STATUS_LABELS[selectedAsset.status]}</strong> · ผู้ถือครอง: {selectedAsset.holder}
-                  </p>
-                  <p className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                    S/N: {selectedAsset.serialNumber}
+                    สถานะปัจจุบัน: <strong className="text-[var(--foreground)]">{STATUS_LABELS[selectedAsset.status]}</strong> · ผู้ดูแล: {selectedAsset.holder}
                   </p>
                 </div>
               </div>

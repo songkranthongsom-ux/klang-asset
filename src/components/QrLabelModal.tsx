@@ -126,8 +126,8 @@ export function QrLabelModal({
                 >
                   {asset.name}
                 </h3>
-                <p className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                  S/N: {asset.serialNumber}
+                <p className="font-mono text-[11px] text-[var(--primary)]">
+                  ID Asset: {asset.code}
                 </p>
                 <p className="text-[12px] text-[var(--muted-foreground)]">
                   {getCategoryLabel(asset.category, categories)} · {asset.department}

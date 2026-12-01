@@ -6,6 +6,7 @@ import {
   applyCheckInOutTransaction,
   computeAssetMetrics,
   computeSyncFingerprint,
+  extractAssetIdFromQr,
   filterAssets,
   filterAuditAssets,
   generateAuditCsv,
@@ -69,7 +70,7 @@ test('validateAssetInput rejects empty required fields and duplicate asset codes
   assert.equal(emptyRes.valid, false);
   assert.ok(emptyRes.errors.code);
   assert.ok(emptyRes.errors.name);
-  assert.ok(emptyRes.errors.serialNumber);
+  assert.equal(emptyRes.errors.serialNumber, undefined);
   assert.ok(emptyRes.errors.location);
   assert.ok(emptyRes.errors.department);
   assert.ok(emptyRes.errors.purchaseValue);
@@ -235,13 +236,21 @@ test('computeSyncFingerprint detects changes and mergeAssetDatasets preserves ne
   assert.ok(merged.assets.some((a) => a.id === 'asset-999'));
 });
 
-test('organization settings serialization round-trips custom categories and departments', () => {
+test('organization settings serialization round-trips custom categories, departments, and locations', () => {
   const custom = {
     categories: [{ key: 'lab', label: 'ครุภัณฑ์วิทยาศาสตร์' }],
     departments: [{ key: 'dept-fin', label: 'กลุ่มงานการเงิน' }],
+    locations: [{ key: 'loc-opd', label: 'ห้องตรวจผู้ป่วยนอก ชั้น 2' }],
   };
   const rows = serializeSettingsToSheetRows(custom);
   const parsed = parseSheetRowsToSettings(rows);
   assert.equal(parsed.categories[0].label, 'ครุภัณฑ์วิทยาศาสตร์');
   assert.equal(parsed.departments[0].label, 'กลุ่มงานการเงิน');
+  assert.equal(parsed.locations[0].label, 'ห้องตรวจผู้ป่วยนอก ชั้น 2');
+});
+
+test('extractAssetIdFromQr preserves leading zeros and extracts labeled IDs', () => {
+  assert.equal(extractAssetIdFromQr('002300005195'), '002300005195');
+  assert.equal(extractAssetIdFromQr('ID: 002300005195\nMain: Notebook'), '002300005195');
+  assert.equal(extractAssetIdFromQr('https://asset.org/item?id=002300005195'), '002300005195');
 });

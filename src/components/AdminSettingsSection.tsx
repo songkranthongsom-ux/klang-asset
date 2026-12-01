@@ -1,14 +1,18 @@
 import { FormEvent, useEffect, useState } from 'react';
 import {
   Building2,
+  Check,
   KeyRound,
   Layers,
   Loader2,
+  MapPin,
+  Pencil,
   Plus,
   Shield,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import {
   Asset,
@@ -44,10 +48,15 @@ export function AdminSettingsSection({
   onRequestConfirm,
   onNotify,
 }: AdminSettingsSectionProps) {
-  // Categories & Departments state
+  // Categories, Departments & Locations state
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
   const [newDepartmentLabel, setNewDepartmentLabel] = useState('');
+  const [newLocationLabel, setNewLocationLabel] = useState('');
+  const [editingLocationKey, setEditingLocationKey] = useState<string | null>(null);
+  const [editingLocationValue, setEditingLocationValue] = useState('');
   const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  const locations = settings.locations ?? [];
 
   // User Management state
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -178,6 +187,73 @@ export function AdminSettingsSection({
         const next: OrganizationSettings = {
           ...settings,
           departments: settings.departments.filter((d) => d.key !== deptKey),
+        };
+        await onSaveSettings(next);
+      },
+    });
+  };
+
+  const handleAddLocation = async (e: FormEvent) => {
+    e.preventDefault();
+    const label = newLocationLabel.trim();
+    if (!label) return;
+    if (locations.some((l) => l.label.toLowerCase() === label.toLowerCase())) {
+      setSettingsError(`สถานที่ "${label}" มีอยู่ในระบบแล้ว`);
+      return;
+    }
+    setSettingsError(null);
+    const key = `loc-${Date.now()}`;
+    const next: OrganizationSettings = {
+      ...settings,
+      locations: [...locations, { key, label }],
+    };
+    await onSaveSettings(next);
+    setNewLocationLabel('');
+  };
+
+  const handleSaveEditLocation = async (locKey: string) => {
+    const label = editingLocationValue.trim();
+    if (!label) return;
+    if (
+      locations.some((l) => l.key !== locKey && l.label.toLowerCase() === label.toLowerCase())
+    ) {
+      setSettingsError(`สถานที่ "${label}" มีอยู่ในระบบแล้ว`);
+      return;
+    }
+    setSettingsError(null);
+    const next: OrganizationSettings = {
+      ...settings,
+      locations: locations.map((l) => (l.key === locKey ? { ...l, label } : l)),
+    };
+    await onSaveSettings(next);
+    setEditingLocationKey(null);
+    setEditingLocationValue('');
+  };
+
+  const handleDeleteLocation = (locKey: string, locLabel: string) => {
+    const usedCount = assets.filter((a) => a.location === locLabel).length;
+    if (usedCount > 0) {
+      setSettingsError(
+        `ไม่สามารถลบสถานที่ "${locLabel}" ได้ เนื่องจากมีครุภัณฑ์จัดเก็บอยู่ ${usedCount} รายการ`
+      );
+      return;
+    }
+    if (locations.length <= 1) {
+      setSettingsError('ต้องมีสถานที่จัดเก็บอย่างน้อย 1 รายการในระบบ');
+      return;
+    }
+    setSettingsError(null);
+    onRequestConfirm({
+      isOpen: true,
+      title: `ยืนยันการลบสถานที่ "${locLabel}"`,
+      description: 'สถานที่นี้จะถูกลบออกจากรายการตัวเลือกและซิงค์ลงแท็บ Settings บน Google Sheets ทันที',
+      details: [`สถานที่จัดเก็บ / จุดใช้งาน: ${locLabel}`],
+      confirmLabel: 'ยืนยันลบสถานที่',
+      variant: 'danger',
+      onConfirm: async () => {
+        const next: OrganizationSettings = {
+          ...settings,
+          locations: locations.filter((l) => l.key !== locKey),
         };
         await onSaveSettings(next);
       },
@@ -389,6 +465,116 @@ export function AdminSettingsSection({
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>ลบ</span>
                     </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          {/* Locations Card (Add / Edit / Delete) */}
+          <div className="border border-[var(--border)] p-6 space-y-5 lg:col-span-2">
+            <div className="flex items-center gap-2 text-[var(--foreground)]">
+              <MapPin className="w-4 h-4 text-[var(--primary)]" />
+              <h2 className="text-[18px] font-semibold">
+                สถานที่จัดเก็บ / จุดใช้งาน ({locations.length})
+              </h2>
+            </div>
+
+            <form onSubmit={handleAddLocation} className="flex gap-2">
+              <input
+                type="text"
+                value={newLocationLabel}
+                onChange={(e) => {
+                  setNewLocationLabel(e.target.value);
+                  setSettingsError(null);
+                }}
+                placeholder="เพิ่มสถานที่ใหม่ เช่น ห้องตรวจผู้ป่วยนอก ชั้น 2"
+                className="flex-1 h-10 px-3.5 rounded-[2px] border border-[var(--border)] text-[14px] focus:border-[var(--primary)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={isSavingSettings || !newLocationLabel.trim()}
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-[2px] bg-[var(--primary)] text-white text-[13px] font-medium hover:bg-[#122a52] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>เพิ่มสถานที่</span>
+              </button>
+            </form>
+
+            <div className="divide-y divide-[var(--border)] border-t border-b border-[var(--border)]">
+              {locations.map((loc) => {
+                const count = assets.filter((a) => a.location === loc.label).length;
+                const isEditing = editingLocationKey === loc.key;
+                return (
+                  <div
+                    key={loc.key}
+                    className="py-3 flex flex-wrap items-center justify-between gap-3 text-[14px]"
+                  >
+                    {isEditing ? (
+                      <div className="flex-1 flex items-center gap-2 min-w-[220px]">
+                        <input
+                          type="text"
+                          value={editingLocationValue}
+                          onChange={(e) => setEditingLocationValue(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-[2px] border border-[var(--primary)] text-[13px] focus:outline-none"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditLocation(loc.key)}
+                          disabled={isSavingSettings || !editingLocationValue.trim()}
+                          className="inline-flex items-center gap-1 h-9 px-3 rounded-[2px] bg-[var(--primary)] text-white text-[12px] font-medium disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>บันทึก</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingLocationKey(null);
+                            setEditingLocationValue('');
+                          }}
+                          className="inline-flex items-center justify-center w-9 h-9 rounded-[2px] border border-[var(--border)] text-[var(--muted-foreground)]"
+                          aria-label="ยกเลิกการแก้ไข"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <span className="font-medium text-[var(--foreground)]">{loc.label}</span>
+                          <span className="ml-2 font-mono text-[11px] text-[var(--muted-foreground)]">
+                            ({count} รายการ)
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLocationKey(loc.key);
+                              setEditingLocationValue(loc.label);
+                              setSettingsError(null);
+                            }}
+                            disabled={isSavingSettings}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] text-[var(--foreground)] hover:bg-[var(--card)] rounded-[2px] disabled:opacity-40"
+                            aria-label={`แก้ไขสถานที่ ${loc.label}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLocation(loc.key, loc.label)}
+                            disabled={isSavingSettings}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] text-[#b91c1c] hover:bg-[#fef2f2] rounded-[2px] disabled:opacity-40"
+                            aria-label={`ลบสถานที่ ${loc.label}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

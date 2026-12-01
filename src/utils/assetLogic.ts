@@ -8,6 +8,7 @@ import {
   AuditStatus,
   CategoryOption,
   DepartmentOption,
+  LocationOption,
   OrganizationSettings,
   TransactionAction,
 } from '../types/asset';
@@ -36,9 +37,17 @@ export const DEFAULT_DEPARTMENTS: DepartmentOption[] = [
   { key: 'dept-facility', label: 'ฝ่ายอาคารและสถานที่' },
 ];
 
+export const DEFAULT_LOCATIONS: LocationOption[] = [
+  { key: 'loc-office-1', label: 'ห้องสำนักงาน ชั้น 1' },
+  { key: 'loc-meeting-201', label: 'ห้องประชุม 201 ชั้น 2' },
+  { key: 'loc-it-3', label: 'ห้องปฏิบัติการเทคโนโลยี ชั้น 3' },
+  { key: 'loc-admin-1', label: 'โถงธุรการ ชั้น 1' },
+];
+
 export const DEFAULT_ORG_SETTINGS: OrganizationSettings = {
   categories: DEFAULT_CATEGORIES,
   departments: DEFAULT_DEPARTMENTS,
+  locations: DEFAULT_LOCATIONS,
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -64,6 +73,7 @@ export function serializeSettingsToSheetRows(settings: OrganizationSettings): st
     SETTINGS_SHEET_HEADERS,
     ...settings.categories.map((c) => ['category', c.key, c.label]),
     ...settings.departments.map((d) => ['department', d.key, d.label]),
+    ...(settings.locations ?? []).map((l) => ['location', l.key, l.label]),
   ];
 }
 
@@ -72,11 +82,13 @@ export function parseSheetRowsToSettings(rows: string[][]): OrganizationSettings
     return {
       categories: [...DEFAULT_CATEGORIES],
       departments: [...DEFAULT_DEPARTMENTS],
+      locations: [...DEFAULT_LOCATIONS],
     };
   }
 
   const categories: CategoryOption[] = [];
   const departments: DepartmentOption[] = [];
+  const locations: LocationOption[] = [];
 
   for (let i = 1; i < rows.length; i += 1) {
     const row = rows[i];
@@ -90,13 +102,54 @@ export function parseSheetRowsToSettings(rows: string[][]): OrganizationSettings
       categories.push({ key, label });
     } else if (type === 'department') {
       departments.push({ key, label });
+    } else if (type === 'location') {
+      locations.push({ key, label });
     }
   }
 
   return {
     categories: categories.length > 0 ? categories : [...DEFAULT_CATEGORIES],
     departments: departments.length > 0 ? departments : [...DEFAULT_DEPARTMENTS],
+    locations: locations.length > 0 ? locations : [...DEFAULT_LOCATIONS],
   };
+}
+
+/**
+ * Extracts a clean ID Asset string from raw QR code payloads:
+ * - Plain ID (e.g. "002300005195", "AST-2026-001")
+ * - Labeled text (e.g. "ID: 002300005195\nMain: Notebook")
+ * - URL with id/asset/code query parameter
+ */
+export function extractAssetIdFromQr(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+
+  // 1. Check for explicit ID: / Asset ID: / Code: prefix (common on hospital & org tags)
+  const labelMatch = trimmed.match(/(?:^|[\s\r\n,;])(?:asset[\s_-]*id|id|code)\s*[:=]\s*([a-zA-Z0-9._/-]+)/i);
+  if (labelMatch?.[1]) {
+    return labelMatch[1].trim();
+  }
+
+  // 2. Check URL query parameter (?id=... or ?asset=...)
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsedUrl = new URL(trimmed);
+      const paramId =
+        parsedUrl.searchParams.get('id') ||
+        parsedUrl.searchParams.get('assetId') ||
+        parsedUrl.searchParams.get('code');
+      if (paramId?.trim()) return paramId.trim();
+      const segments = parsedUrl.pathname.split('/').filter(Boolean);
+      const lastSegment = segments[segments.length - 1];
+      if (lastSegment) return decodeURIComponent(lastSegment).trim();
+    } catch {
+      // fall through
+    }
+  }
+
+  // 3. Multi-line QR payload: take the first non-empty token/line
+  const firstLine = trimmed.split(/[\r\n]+/)[0]?.trim() || trimmed;
+  return firstLine;
 }
 
 export const CONDITION_LABELS: Record<AssetCondition, string> = {
@@ -263,27 +316,22 @@ export function validateAssetInput(
   const errors: Partial<Record<keyof AssetFormInput, string>> = {};
   const trimmedCode = input.code.trim();
   const trimmedName = input.name.trim();
-  const trimmedSerial = input.serialNumber.trim();
   const trimmedLocation = input.location.trim();
   const trimmedDept = input.department.trim();
 
   if (!trimmedCode) {
-    errors.code = 'กรุณาระบุรหัสครุภัณฑ์ (เช่น AST-2026-011)';
+    errors.code = 'กรุณาระบุ ID Asset (หรือสแกน QR Code จากป้ายครุภัณฑ์)';
   } else {
     const duplicate = existingAssets.find(
       (a) => a.code.trim().toLowerCase() === trimmedCode.toLowerCase() && a.id !== editingId
     );
     if (duplicate) {
-      errors.code = `รหัสครุภัณฑ์ "${trimmedCode}" มีอยู่ในระบบแล้ว`;
+      errors.code = `ID Asset "${trimmedCode}" มีอยู่ในระบบแล้ว`;
     }
   }
 
   if (!trimmedName) {
     errors.name = 'กรุณาระบุชื่อรายการครุภัณฑ์';
-  }
-
-  if (!trimmedSerial) {
-    errors.serialNumber = 'กรุณาระบุหมายเลขซีเรียล (Serial Number)';
   }
 
   if (!trimmedLocation) {
