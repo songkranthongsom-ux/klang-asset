@@ -12,6 +12,7 @@ import {
   generateAuditCsv,
   generateNextAssetCode,
   getCurrentThaiFiscalYear,
+  hasSameAssetConflict,
   mergeAssetDatasets,
   parseSheetRowsToAssets,
   parseSheetRowsToSettings,
@@ -253,4 +254,29 @@ test('extractAssetIdFromQr preserves leading zeros and extracts labeled IDs', ()
   assert.equal(extractAssetIdFromQr('002300005195'), '002300005195');
   assert.equal(extractAssetIdFromQr('ID: 002300005195\nMain: Notebook'), '002300005195');
   assert.equal(extractAssetIdFromQr('https://asset.org/item?id=002300005195'), '002300005195');
+});
+
+test('Auto Smart Merge respects deletedAssetIds and detects same-asset collisions', () => {
+  const merged = mergeAssetDatasets(
+    SEED_ASSETS.filter((a) => a.id !== 'asset-002'),
+    SEED_TRANSACTIONS,
+    SEED_ASSETS,
+    SEED_TRANSACTIONS,
+    { deletedAssetIds: ['asset-002'] }
+  );
+  assert.equal(merged.assets.some((a) => a.id === 'asset-002'), false);
+
+  const remoteEditedAsset1 = SEED_ASSETS.map((a) =>
+    a.id === 'asset-001' ? { ...a, lastUpdated: '2026-12-01T10:05:00.000Z' } : a
+  );
+  // Editing a different asset (asset-003) -> NO collision (safe to auto-merge)
+  assert.equal(
+    hasSameAssetConflict(['asset-003'], remoteEditedAsset1, '2026-12-01T10:00:00.000Z'),
+    false
+  );
+  // Editing the same asset (asset-001) after baseSyncedAt -> collision detected
+  assert.equal(
+    hasSameAssetConflict(['asset-001'], remoteEditedAsset1, '2026-12-01T10:00:00.000Z'),
+    true
+  );
 });

@@ -853,20 +853,53 @@ export interface MergeResult {
   keptLocal: number;
 }
 
+export interface MergeOptions {
+  deletedAssetIds?: string[];
+}
+
+/**
+ * Checks whether any asset the current user just edited was ALSO modified remotely
+ * after the user's last sync timestamp. If false, Auto Smart Merge is 100% safe.
+ */
+export function hasSameAssetConflict(
+  mutatedAssetIds: string[],
+  remoteAssets: Asset[],
+  baseSyncedAt?: string | null
+): boolean {
+  if (!mutatedAssetIds.length) return false;
+  const baseMs = baseSyncedAt ? Date.parse(baseSyncedAt) || 0 : 0;
+  const remoteMap = new Map(remoteAssets.map((a) => [a.id, a]));
+
+  for (const id of mutatedAssetIds) {
+    const remote = remoteMap.get(id);
+    if (!remote) continue;
+    const remoteMs = Date.parse(remote.lastUpdated || '') || 0;
+    if (baseMs > 0 && remoteMs > baseMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Merges local and remote datasets safely without losing updates from other users:
  * - Assets are matched by `id`; the version with the newer `lastUpdated` timestamp wins.
+ * - Explicitly deleted asset IDs (`deletedAssetIds`) are kept deleted and never resurrected.
  * - Transactions are union-merged by `id` and sorted newest-first.
  */
 export function mergeAssetDatasets(
   localAssets: Asset[],
   localTransactions: AssetTransaction[],
   remoteAssets: Asset[],
-  remoteTransactions: AssetTransaction[]
+  remoteTransactions: AssetTransaction[],
+  options?: MergeOptions
 ): MergeResult {
+  const deletedSet = new Set(options?.deletedAssetIds ?? []);
   const mergedMap = new Map<string, Asset>();
   for (const item of localAssets) {
-    mergedMap.set(item.id, item);
+    if (!deletedSet.has(item.id)) {
+      mergedMap.set(item.id, item);
+    }
   }
 
   let addedFromRemote = 0;
@@ -874,6 +907,7 @@ export function mergeAssetDatasets(
   let keptLocal = 0;
 
   for (const remote of remoteAssets) {
+    if (deletedSet.has(remote.id)) continue;
     const local = mergedMap.get(remote.id);
     if (!local) {
       mergedMap.set(remote.id, remote);

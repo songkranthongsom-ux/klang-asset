@@ -6,6 +6,8 @@ import {
   TRANSACTION_SHEET_HEADERS,
   computeSyncFingerprint,
   getCurrentThaiFiscalYear,
+  hasSameAssetConflict,
+  mergeAssetDatasets,
   parseSheetRowsToAssets,
   parseSheetRowsToSettings,
   parseSheetRowsToTransactions,
@@ -537,8 +539,12 @@ export async function POST(request: Request): Promise<Response> {
       tabMapping?: SheetTabMapping;
       baseRevision?: number;
       baseFingerprint?: string;
+      baseSyncedAt?: string | null;
       updatedBy?: string;
       forceOverwrite?: boolean;
+      autoMerge?: boolean;
+      mutatedAssetIds?: string[];
+      deletedAssetIds?: string[];
     };
 
     const fiscalYear = body.fiscalYear || getCurrentThaiFiscalYear();
@@ -598,7 +604,7 @@ export async function POST(request: Request): Promise<Response> {
     const inputAssets = Array.isArray(body.assets) ? body.assets : [];
     const inputTransactions = Array.isArray(body.transactions) ? body.transactions : [];
 
-    // 1. Pre-flight Overwrite Protection check
+    // 1. Pre-flight Overwrite Protection & Safe Auto Smart Merge
     const remote = await pullRemoteData(config.spreadsheetId, tabMapping, fiscalYear, token);
     const remoteHasData = remote.assets.length > 0 || remote.transactions.length > 0;
     const hasConflict =
@@ -607,22 +613,50 @@ export async function POST(request: Request): Promise<Response> {
         (body.baseRevision !== undefined && remote.revision > body.baseRevision) ||
         (Boolean(body.baseFingerprint) && remote.fingerprint !== body.baseFingerprint));
 
+    let workingAssets = inputAssets;
+    let workingTransactions = inputTransactions;
+    let autoMerged = false;
+    let mergeSummary: { addedFromRemote: number; updatedFromRemote: number } | undefined;
+
     if (hasConflict) {
-      return jsonResponse(
-        {
-          conflict: true,
-          remoteRevision: remote.revision,
-          localBaseRevision: body.baseRevision ?? 0,
-          remoteUpdatedBy: remote.updatedBy,
-          remoteUpdatedAt: remote.updatedAt,
-          remoteAssetCount: remote.assets.length,
-          remoteTransactionCount: remote.transactions.length,
-          remoteAssets: remote.assets,
-          remoteTransactions: remote.transactions,
-          remoteFingerprint: remote.fingerprint,
-        },
-        409
+      const sameAssetCollision = hasSameAssetConflict(
+        body.mutatedAssetIds ?? [],
+        remote.assets,
+        body.baseSyncedAt
       );
+
+      if (body.autoMerge && !sameAssetCollision) {
+        const merged = mergeAssetDatasets(
+          inputAssets,
+          inputTransactions,
+          remote.assets,
+          remote.transactions,
+          { deletedAssetIds: body.deletedAssetIds }
+        );
+        workingAssets = merged.assets;
+        workingTransactions = merged.transactions;
+        autoMerged = true;
+        mergeSummary = {
+          addedFromRemote: merged.addedFromRemote,
+          updatedFromRemote: merged.updatedFromRemote,
+        };
+      } else {
+        return jsonResponse(
+          {
+            conflict: true,
+            remoteRevision: remote.revision,
+            localBaseRevision: body.baseRevision ?? 0,
+            remoteUpdatedBy: remote.updatedBy,
+            remoteUpdatedAt: remote.updatedAt,
+            remoteAssetCount: remote.assets.length,
+            remoteTransactionCount: remote.transactions.length,
+            remoteAssets: remote.assets,
+            remoteTransactions: remote.transactions,
+            remoteFingerprint: remote.fingerprint,
+          },
+          409
+        );
+      }
     }
 
     // 2. Upload any pending Base64 photos to Google Drive
@@ -642,7 +676,7 @@ export async function POST(request: Request): Promise<Response> {
     };
 
     const syncedAssets: Asset[] = [];
-    for (const item of inputAssets) {
+    for (const item of workingAssets) {
       if (isDataImageUrl(item.photoUrl)) {
         try {
           const url = await uploadPhotoIfNeeded(item.photoUrl, item.code || item.id);
@@ -664,7 +698,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const syncedTransactions: AssetTransaction[] = [];
-    for (const tx of inputTransactions) {
+    for (const tx of workingTransactions) {
       if (tx.photoUrl && isDataImageUrl(tx.photoUrl)) {
         try {
           const url = await uploadPhotoIfNeeded(tx.photoUrl, `${tx.assetCode}_${tx.action}`);
@@ -771,6 +805,8 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonResponse({
       ok: true,
+      autoMerged,
+      mergeSummary,
       revision: nextRevision,
       updatedAt: now,
       fingerprint,

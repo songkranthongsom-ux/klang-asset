@@ -749,7 +749,13 @@ export default function App() {
   const executeServerPush = async (
     targetAssets: Asset[],
     targetTransactions: AssetTransaction[],
-    options?: { baseRevision?: number; baseFingerprint?: string; forceOverwrite?: boolean }
+    options?: {
+      baseRevision?: number;
+      baseFingerprint?: string;
+      forceOverwrite?: boolean;
+      mutatedAssetIds?: string[];
+      deletedAssetIds?: string[];
+    }
   ) => {
     const activeConn = connectionRef.current;
     if (!activeConn) return;
@@ -775,8 +781,12 @@ export default function App() {
         tabMapping: activeConn.tabMapping,
         baseRevision: options?.baseRevision ?? activeConn.lastSyncedRevision,
         baseFingerprint: options?.baseFingerprint ?? activeConn.lastSyncedFingerprint,
+        baseSyncedAt: activeConn.lastSyncedAt,
         updatedBy: currentActorName,
         forceOverwrite: options?.forceOverwrite,
+        autoMerge: !options?.forceOverwrite,
+        mutatedAssetIds: options?.mutatedAssetIds,
+        deletedAssetIds: options?.deletedAssetIds,
       });
 
       if (result.conflict) {
@@ -801,14 +811,17 @@ export default function App() {
         result.uploadedPhotoCount > 0
           ? ` · อัปโหลดรูปขึ้น Drive ${result.uploadedPhotoCount} รูป`
           : '';
+      const mergeNote = result.autoMerged ? ' · ผสานข้อมูลร่วมกับทีมอัตโนมัติ' : '';
       setSyncStatusMessage(
-        `อัปเดตข้อมูลลง "${activeConn.spreadsheetTitle}" สำเร็จ (${result.assets.length} ครุภัณฑ์ · Rev #${result.revision}${photoNote})`
+        `อัปเดตข้อมูลลง "${activeConn.spreadsheetTitle}" สำเร็จ (${result.assets.length} ครุภัณฑ์ · Rev #${result.revision}${photoNote}${mergeNote})`
       );
       if (result.driveWarning) {
         setSyncError(result.driveWarning);
         showToast(result.driveWarning);
       } else {
-        showToast(`ซิงค์ขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
+        showToast(
+          `ซิงค์ขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote}${mergeNote})`
+        );
       }
     } catch (err) {
       handleApiError(err, 'ไม่สามารถเขียนข้อมูลลง Google Sheets ได้');
@@ -999,7 +1012,9 @@ export default function App() {
       setIsFormOpen(false);
       setEditingAsset(null);
       if (serverAutoMode) {
-        void executeServerPush(updatedAssets, updatedTransactions);
+        void executeServerPush(updatedAssets, updatedTransactions, {
+          mutatedAssetIds: [editingId],
+        });
       } else {
         showToast(`บันทึกการแก้ไข ${input.code} เรียบร้อยแล้ว`);
       }
@@ -1037,7 +1052,9 @@ export default function App() {
     setIsFormOpen(false);
     setEditingAsset(null);
     if (serverAutoMode) {
-      void executeServerPush(updatedAssets, updatedTransactions);
+      void executeServerPush(updatedAssets, updatedTransactions, {
+        mutatedAssetIds: [newId],
+      });
     } else {
       showToast(`ลงทะเบียนครุภัณฑ์ ${input.code} สำเร็จ`);
     }
@@ -1098,7 +1115,9 @@ export default function App() {
           setSelectedAssetId(null);
         }
         if (serverAutoMode) {
-          await executeServerPush(nextAssets, transactions);
+          await executeServerPush(nextAssets, transactions, {
+            deletedAssetIds: [asset.id],
+          });
         } else {
           showToast(`ลบครุภัณฑ์ ${asset.code} ออกจากทะเบียนแล้ว`);
         }
@@ -1112,7 +1131,9 @@ export default function App() {
     setTransactions(result.transactions);
     if (result.updatedAsset) {
       if (serverAutoMode) {
-        void executeServerPush(result.assets, result.transactions);
+        void executeServerPush(result.assets, result.transactions, {
+          mutatedAssetIds: [payload.assetId],
+        });
       } else {
         showToast(`อัปเดตสถานะ ${result.updatedAsset.code} เรียบร้อยแล้ว`);
       }
@@ -1137,7 +1158,9 @@ export default function App() {
     setAssets(result.assets);
     setTransactions(result.transactions);
     if (serverAutoMode) {
-      void executeServerPush(result.assets, result.transactions);
+      void executeServerPush(result.assets, result.transactions, {
+        mutatedAssetIds: [assetId],
+      });
     }
   };
 

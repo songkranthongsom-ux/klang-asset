@@ -28,6 +28,8 @@ export interface ServerSheetsInitResponse {
 export interface ServerSheetsPushSuccess {
   ok: true;
   conflict?: false;
+  autoMerged?: boolean;
+  mergeSummary?: { addedFromRemote: number; updatedFromRemote: number };
   revision: number;
   updatedAt: string;
   fingerprint: string;
@@ -75,8 +77,12 @@ export async function pushToServerSheets(params: {
   tabMapping: SheetTabMapping;
   baseRevision?: number;
   baseFingerprint?: string;
+  baseSyncedAt?: string | null;
   updatedBy?: string;
   forceOverwrite?: boolean;
+  autoMerge?: boolean;
+  mutatedAssetIds?: string[];
+  deletedAssetIds?: string[];
 }): Promise<ServerSheetsPushSuccess | ServerSheetsPushConflict> {
   const res = await fetch('/api/sheets', {
     method: 'POST',
