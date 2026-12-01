@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { CheckCircle2, Menu, RefreshCw, X } from 'lucide-react';
 import { AppView } from '../types/asset';
 
 interface NavbarProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   onQuickCheckIn: () => void;
+  serverAutoMode?: boolean;
+  isSyncing?: boolean;
+  onRefreshSync?: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
@@ -13,10 +16,16 @@ const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
   { id: 'registry', label: 'ทะเบียนครุภัณฑ์' },
   { id: 'scanner', label: 'สแกน QR' },
   { id: 'audit', label: 'ตรวจประจำปี' },
-  { id: 'sheets', label: 'Google Sheets' },
 ];
 
-export function Navbar({ activeView, onSelectView, onQuickCheckIn }: NavbarProps) {
+export function Navbar({
+  activeView,
+  onSelectView,
+  onQuickCheckIn,
+  serverAutoMode = false,
+  isSyncing = false,
+  onRefreshSync,
+}: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleNavigate = (view: AppView) => {
@@ -73,8 +82,30 @@ export function Navbar({ activeView, onSelectView, onQuickCheckIn }: NavbarProps
           })}
         </nav>
 
-        {/* Zone 3: 1 primary CTA on desktop, hamburger on mobile */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Sync indicator + primary CTA on desktop, refresh + hamburger on mobile */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          {serverAutoMode && onRefreshSync && (
+            <button
+              type="button"
+              onClick={onRefreshSync}
+              disabled={isSyncing}
+              title="ดึงข้อมูลล่าสุดจาก Google Sheets"
+              className="inline-flex items-center gap-1.5 h-9 md:h-10 px-3 rounded-[2px] border border-[var(--border)] bg-[var(--card)] text-[12px] font-medium text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-70 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isSyncing ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 text-[var(--primary)] animate-spin" />
+                  <span className="hidden sm:inline">กำลังซิงค์...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#15803d]" />
+                  <span className="hidden sm:inline">Auto-Sync</span>
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {

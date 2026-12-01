@@ -213,23 +213,25 @@ export function GoogleSheetsSection({
             </p>
           </div>
 
-          <div className="border-t border-[var(--border)] pt-5 space-y-2.5">
-            <div className="text-[12px] font-medium text-[var(--foreground)]">
-              เริ่มใช้งานจริง (Production)
+          {!serverAutoMode && (
+            <div className="border-t border-[var(--border)] pt-5 space-y-2.5">
+              <div className="text-[12px] font-medium text-[var(--foreground)]">
+                เริ่มใช้งานจริง (Production)
+              </div>
+              <p className="text-[12px] text-[var(--muted-foreground)] leading-relaxed">
+                หากต้องการล้างข้อมูลตัวอย่างในเครื่องเพื่อเริ่มลงทะเบียนครุภัณฑ์จริงหรือดึงข้อมูลจากชีตเปล่า
+              </p>
+              <button
+                type="button"
+                onClick={onClearDemoData}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[12px] font-medium text-[#b91c1c] hover:bg-[#fef2f2] disabled:opacity-50 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ล้างข้อมูลตัวอย่างในเครื่อง</span>
+              </button>
             </div>
-            <p className="text-[12px] text-[var(--muted-foreground)] leading-relaxed">
-              หากต้องการล้างข้อมูลตัวอย่างในเครื่องเพื่อเริ่มลงทะเบียนครุภัณฑ์จริงหรือดึงข้อมูลจากชีตเปล่า
-            </p>
-            <button
-              type="button"
-              onClick={onClearDemoData}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[2px] border border-[var(--border)] bg-white text-[12px] font-medium text-[#b91c1c] hover:bg-[#fef2f2] disabled:opacity-50 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>ล้างข้อมูลตัวอย่างในเครื่อง</span>
-            </button>
-          </div>
+          )}
         </div>
 
         {/* Right Column: Spreadsheet Connection & Sync Operations */}
@@ -301,92 +303,130 @@ export function GoogleSheetsSection({
                 </div>
               </div>
 
-              {/* Dynamic Tab Mapping (Never hardcoding Sheet1 blindly) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-[var(--border)]">
-                <div>
-                  <label
-                    htmlFor="map-assets-tab"
-                    className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
-                  >
-                    แท็บทะเบียนครุภัณฑ์
-                  </label>
-                  <select
-                    id="map-assets-tab"
-                    value={connection.tabMapping.assetsTab}
-                    onChange={(e) =>
-                      onUpdateTabMapping({
-                        ...connection.tabMapping,
-                        assetsTab: e.target.value,
-                      })
-                    }
-                    className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
-                  >
-                    {Array.from(
-                      new Set([connection.tabMapping.assetsTab, ...connection.availableTabs])
-                    ).map((tab) => (
-                      <option key={tab} value={tab}>
-                        {tab}
-                      </option>
-                    ))}
-                  </select>
+              {/* Dynamic Tab Mapping (Read-only in Service Account Auto-Sync mode to prevent accidental mis-mapping) */}
+              {serverAutoMode ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-[var(--border)] font-mono text-[12px]">
+                  <div className="bg-white border border-[var(--border)] px-3 py-2.5">
+                    <span className="text-[10px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] block">
+                      แท็บทะเบียนครุภัณฑ์
+                    </span>
+                    <span className="font-semibold text-[var(--foreground)] mt-0.5 block">
+                      {connection.tabMapping.assetsTab}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-[var(--border)] px-3 py-2.5">
+                    <span className="text-[10px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] block">
+                      แท็บประวัติรับเข้า-คืน
+                    </span>
+                    <span className="font-semibold text-[var(--foreground)] mt-0.5 block">
+                      {connection.tabMapping.transactionsTab}
+                    </span>
+                  </div>
+                  <div className="bg-white border border-[var(--border)] px-3 py-2.5">
+                    <span className="text-[10px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] block">
+                      แท็บตรวจเช็คประจำปี
+                    </span>
+                    <span className="font-semibold text-[var(--foreground)] mt-0.5 block">
+                      {connection.tabMapping.auditTab}
+                    </span>
+                  </div>
                 </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-[var(--border)]">
+                  <div>
+                    <label
+                      htmlFor="map-assets-tab"
+                      className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
+                    >
+                      แท็บทะเบียนครุภัณฑ์
+                    </label>
+                    <select
+                      id="map-assets-tab"
+                      value={connection.tabMapping.assetsTab}
+                      onChange={(e) =>
+                        onUpdateTabMapping({
+                          ...connection.tabMapping,
+                          assetsTab: e.target.value,
+                        })
+                      }
+                      className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
+                    >
+                      {Array.from(
+                        new Set([
+                          connection.tabMapping.assetsTab,
+                          ...connection.availableTabs.filter((t) => t !== '_SyncMeta'),
+                        ])
+                      ).map((tab) => (
+                        <option key={tab} value={tab}>
+                          {tab}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="map-tx-tab"
-                    className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
-                  >
-                    แท็บประวัติรับเข้า-คืน
-                  </label>
-                  <select
-                    id="map-tx-tab"
-                    value={connection.tabMapping.transactionsTab}
-                    onChange={(e) =>
-                      onUpdateTabMapping({
-                        ...connection.tabMapping,
-                        transactionsTab: e.target.value,
-                      })
-                    }
-                    className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
-                  >
-                    {Array.from(
-                      new Set([connection.tabMapping.transactionsTab, ...connection.availableTabs])
-                    ).map((tab) => (
-                      <option key={tab} value={tab}>
-                        {tab}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  <div>
+                    <label
+                      htmlFor="map-tx-tab"
+                      className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
+                    >
+                      แท็บประวัติรับเข้า-คืน
+                    </label>
+                    <select
+                      id="map-tx-tab"
+                      value={connection.tabMapping.transactionsTab}
+                      onChange={(e) =>
+                        onUpdateTabMapping({
+                          ...connection.tabMapping,
+                          transactionsTab: e.target.value,
+                        })
+                      }
+                      className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
+                    >
+                      {Array.from(
+                        new Set([
+                          connection.tabMapping.transactionsTab,
+                          ...connection.availableTabs.filter((t) => t !== '_SyncMeta'),
+                        ])
+                      ).map((tab) => (
+                        <option key={tab} value={tab}>
+                          {tab}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="map-audit-tab"
-                    className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
-                  >
-                    แท็บตรวจเช็คประจำปี
-                  </label>
-                  <select
-                    id="map-audit-tab"
-                    value={connection.tabMapping.auditTab}
-                    onChange={(e) =>
-                      onUpdateTabMapping({
-                        ...connection.tabMapping,
-                        auditTab: e.target.value,
-                      })
-                    }
-                    className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
-                  >
-                    {Array.from(
-                      new Set([connection.tabMapping.auditTab, ...connection.availableTabs])
-                    ).map((tab) => (
-                      <option key={tab} value={tab}>
-                        {tab}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <label
+                      htmlFor="map-audit-tab"
+                      className="block font-mono text-[11px] uppercase tracking-[0.1em] text-[var(--muted-foreground)] mb-1"
+                    >
+                      แท็บตรวจเช็คประจำปี
+                    </label>
+                    <select
+                      id="map-audit-tab"
+                      value={connection.tabMapping.auditTab}
+                      onChange={(e) =>
+                        onUpdateTabMapping({
+                          ...connection.tabMapping,
+                          auditTab: e.target.value,
+                        })
+                      }
+                      className="w-full h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white font-mono text-[12px]"
+                    >
+                      {Array.from(
+                        new Set([
+                          connection.tabMapping.auditTab,
+                          ...connection.availableTabs.filter((t) => t !== '_SyncMeta'),
+                        ])
+                      ).map((tab) => (
+                        <option key={tab} value={tab}>
+                          {tab}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Pull / Push Actions */}
               <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -419,7 +459,8 @@ export function GoogleSheetsSection({
             </div>
           )}
 
-          {/* Create New or Connect Existing */}
+          {/* Create New or Connect Existing (Only shown in manual OAuth mode) */}
+          {!serverAutoMode && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Option A: Create New Spreadsheet */}
             <form
@@ -509,6 +550,7 @@ export function GoogleSheetsSection({
               </button>
             </form>
           </div>
+          )}
 
           {inputError && (
             <p role="alert" className="text-[13px] text-[#b91c1c]">

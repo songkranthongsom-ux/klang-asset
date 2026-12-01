@@ -136,8 +136,8 @@ export function DashboardSection({
               className="text-[12px] font-medium text-[var(--primary)] hover:underline underline-offset-4 text-left"
             >
               {connection
-                ? `เชื่อมต่อ Sheets: ${connection.spreadsheetTitle}`
-                : 'โหมดข้อมูลในเครื่อง · คลิกเชื่อมต่อ Google Sheets →'}
+                ? `Auto-Sync เชื่อมต่อแล้ว: ${connection.spreadsheetTitle}`
+                : 'โหมดข้อมูลในเครื่อง · คลิกเชื่อมต่อฐานข้อมูล →'}
             </button>
           </div>
         </div>

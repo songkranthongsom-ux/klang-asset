@@ -97,6 +97,17 @@ export default function App() {
     transactions: 0,
     audit: 0,
   });
+  const connectionRef = useRef<SpreadsheetConnection | null>(connection);
+  const isSyncingRef = useRef(false);
+  const lastFocusRefreshRef = useRef(0);
+
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
+
+  useEffect(() => {
+    isSyncingRef.current = isSyncing;
+  }, [isSyncing]);
 
   // Modals / Drawers
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -206,6 +217,58 @@ export default function App() {
       cancelled = true;
     };
   }, [fiscalYear]);
+
+  // Auto-refresh from Google Sheets when returning to this browser tab (e.g. PC after editing on phone)
+  useEffect(() => {
+    if (!serverAutoMode) return;
+
+    const handleVisibilityOrFocus = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (isSyncingRef.current || isFormOpen || syncConflict) return;
+      const nowMs = Date.now();
+      if (nowMs - lastFocusRefreshRef.current < 8000) return;
+      lastFocusRefreshRef.current = nowMs;
+
+      try {
+        const res = await fetchServerSheetsState(fiscalYear);
+        if (!res.configured || !res.spreadsheetId || !res.tabMapping) return;
+        const current = connectionRef.current;
+        const changed =
+          !current ||
+          res.revision !== current.lastSyncedRevision ||
+          res.fingerprint !== current.lastSyncedFingerprint;
+        if (changed) {
+          setAssets(res.assets ?? []);
+          setTransactions(res.transactions ?? []);
+          setConnection((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
+                  availableTabs: res.availableTabs ?? prev.availableTabs,
+                  tabMapping: res.tabMapping ?? prev.tabMapping,
+                  lastSyncedAt: new Date().toISOString(),
+                  lastSyncedRevision: res.revision ?? 0,
+                  lastSyncedFingerprint: res.fingerprint,
+                  driveFolderId: res.driveFolderId || prev.driveFolderId,
+                  driveFolderUrl: res.driveFolderUrl || prev.driveFolderUrl,
+                }
+              : prev
+          );
+          showToast(`อัปเดตข้อมูลล่าสุดจาก Google Sheets แล้ว (${(res.assets ?? []).length} รายการ)`);
+        }
+      } catch {
+        // silent background refresh failure
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [serverAutoMode, fiscalYear, isFormOpen, syncConflict]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -647,8 +710,10 @@ export default function App() {
     targetTransactions: AssetTransaction[],
     options?: { baseRevision?: number; baseFingerprint?: string; forceOverwrite?: boolean }
   ) => {
-    if (!connection) return;
+    const activeConn = connectionRef.current;
+    if (!activeConn) return;
     setIsSyncing(true);
+    isSyncingRef.current = true;
     setSyncError(null);
     setSyncStatusMessage(null);
     try {
@@ -656,9 +721,9 @@ export default function App() {
         assets: targetAssets,
         transactions: targetTransactions,
         fiscalYear,
-        tabMapping: connection.tabMapping,
-        baseRevision: options?.baseRevision ?? connection.lastSyncedRevision,
-        baseFingerprint: options?.baseFingerprint ?? connection.lastSyncedFingerprint,
+        tabMapping: activeConn.tabMapping,
+        baseRevision: options?.baseRevision ?? activeConn.lastSyncedRevision,
+        baseFingerprint: options?.baseFingerprint ?? activeConn.lastSyncedFingerprint,
         updatedBy: user?.displayName || user?.email || 'เจ้าหน้าที่คลังกลาง',
         forceOverwrite: options?.forceOverwrite,
       });
@@ -670,34 +735,33 @@ export default function App() {
 
       setAssets(result.assets);
       setTransactions(result.transactions);
-      setConnection((prev) =>
-        prev
-          ? {
-              ...prev,
-              availableTabs: result.availableTabs,
-              lastSyncedAt: result.updatedAt,
-              lastSyncedRevision: result.revision,
-              lastSyncedFingerprint: result.fingerprint,
-              driveFolderId: result.driveFolderId || prev.driveFolderId,
-              driveFolderUrl: result.driveFolderUrl || prev.driveFolderUrl,
-            }
-          : prev
-      );
+      const nextConn: SpreadsheetConnection = {
+        ...activeConn,
+        availableTabs: result.availableTabs,
+        lastSyncedAt: result.updatedAt,
+        lastSyncedRevision: result.revision,
+        lastSyncedFingerprint: result.fingerprint,
+        driveFolderId: result.driveFolderId || activeConn.driveFolderId,
+        driveFolderUrl: result.driveFolderUrl || activeConn.driveFolderUrl,
+      };
+      connectionRef.current = nextConn;
+      setConnection(nextConn);
       const photoNote =
         result.uploadedPhotoCount > 0
           ? ` · อัปโหลดรูปขึ้น Drive ${result.uploadedPhotoCount} รูป`
           : '';
       setSyncStatusMessage(
-        `อัปเดตข้อมูลลง "${connection.spreadsheetTitle}" สำเร็จ (${result.assets.length} ครุภัณฑ์ · Rev #${result.revision}${photoNote})`
+        `อัปเดตข้อมูลลง "${activeConn.spreadsheetTitle}" สำเร็จ (${result.assets.length} ครุภัณฑ์ · Rev #${result.revision}${photoNote})`
       );
       if (result.driveWarning) {
         setSyncError(result.driveWarning);
       }
-      showToast(`ซิงค์ข้อมูลขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
+      showToast(`ซิงค์ขึ้น Google Sheets สำเร็จ (Rev #${result.revision}${photoNote})`);
     } catch (err) {
       handleApiError(err, 'ไม่สามารถเขียนข้อมูลลง Google Sheets ได้');
     } finally {
       setIsSyncing(false);
+      isSyncingRef.current = false;
     }
   };
 
@@ -867,7 +931,7 @@ export default function App() {
     );
   };
 
-  // --- Local State Mutations (Create / Edit / Delete / Check-in-out / Audit) ---
+  // --- Local State Mutations (Create / Edit / Delete / Check-in-out / Audit + Auto-Sync) ---
   const handleSaveAsset = (input: AssetFormInput, editingId?: string) => {
     const now = new Date().toISOString();
 
@@ -894,9 +958,17 @@ export default function App() {
         note: 'แก้ไขรายละเอียดหรือภาพถ่ายสภาพอุปกรณ์',
         timestamp: now,
       };
+      const updatedTransactions = [newTx, ...transactions];
       setAssets(updatedAssets);
-      setTransactions((prev) => [newTx, ...prev]);
-      showToast(`บันทึกการแก้ไข ${input.code} เรียบร้อยแล้ว`);
+      setTransactions(updatedTransactions);
+      showToast(
+        serverAutoMode
+          ? `บันทึก ${input.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
+          : `บันทึกการแก้ไข ${input.code} เรียบร้อยแล้ว`
+      );
+      if (serverAutoMode) {
+        void executeServerPush(updatedAssets, updatedTransactions);
+      }
     } else {
       const newId = `asset-${Date.now()}`;
       const newAsset: Asset = {
@@ -922,9 +994,18 @@ export default function App() {
         note: 'ลงทะเบียนครุภัณฑ์ใหม่เข้าคลังกลาง',
         timestamp: now,
       };
-      setAssets((prev) => [newAsset, ...prev]);
-      setTransactions((prev) => [newTx, ...prev]);
-      showToast(`ลงทะเบียนครุภัณฑ์ ${input.code} สำเร็จ`);
+      const updatedAssets = [newAsset, ...assets];
+      const updatedTransactions = [newTx, ...transactions];
+      setAssets(updatedAssets);
+      setTransactions(updatedTransactions);
+      showToast(
+        serverAutoMode
+          ? `ลงทะเบียน ${input.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
+          : `ลงทะเบียนครุภัณฑ์ ${input.code} สำเร็จ`
+      );
+      if (serverAutoMode) {
+        void executeServerPush(updatedAssets, updatedTransactions);
+      }
     }
 
     setIsFormOpen(false);
@@ -935,8 +1016,9 @@ export default function App() {
     setConfirmDialog({
       isOpen: true,
       title: `ยืนยันการลบครุภัณฑ์ ${asset.code}`,
-      description:
-        'รายการครุภัณฑ์นี้จะถูกลบออกจากทะเบียนในแอปพลิเคชัน หากเชื่อมต่อ Google Sheets อยู่ กรุณากดซิงค์ข้อมูลหลังจากลบเพื่ออัปเดตบนชีตด้วย',
+      description: serverAutoMode
+        ? 'รายการครุภัณฑ์นี้จะถูกลบออกจากทะเบียนและซิงค์อัปเดตลง Google Sheets อัตโนมัติทันที'
+        : 'รายการครุภัณฑ์นี้จะถูกลบออกจากทะเบียนในแอปพลิเคชัน หากเชื่อมต่อ Google Sheets อยู่ กรุณากดซิงค์ข้อมูลหลังจากลบเพื่ออัปเดตบนชีตด้วย',
       details: [
         `รหัสครุภัณฑ์: ${asset.code}`,
         `ชื่อรายการ: ${asset.name}`,
@@ -945,11 +1027,19 @@ export default function App() {
       confirmLabel: 'ยืนยันลบครุภัณฑ์',
       variant: 'danger',
       onConfirm: () => {
-        setAssets((prev) => prev.filter((item) => item.id !== asset.id));
+        const nextAssets = assets.filter((item) => item.id !== asset.id);
+        setAssets(nextAssets);
         if (selectedAssetId === asset.id) {
           setSelectedAssetId(null);
         }
-        showToast(`ลบครุภัณฑ์ ${asset.code} ออกจากทะเบียนแล้ว`);
+        showToast(
+          serverAutoMode
+            ? `ลบ ${asset.code} แล้ว กำลังซิงค์ลง Google Sheets...`
+            : `ลบครุภัณฑ์ ${asset.code} ออกจากทะเบียนแล้ว`
+        );
+        if (serverAutoMode) {
+          void executeServerPush(nextAssets, transactions);
+        }
       },
     });
   };
@@ -959,7 +1049,14 @@ export default function App() {
     setAssets(result.assets);
     setTransactions(result.transactions);
     if (result.updatedAsset) {
-      showToast(`อัปเดตสถานะ ${result.updatedAsset.code} เรียบร้อยแล้ว`);
+      showToast(
+        serverAutoMode
+          ? `อัปเดต ${result.updatedAsset.code} แล้ว กำลังซิงค์ขึ้น Google Sheets...`
+          : `อัปเดตสถานะ ${result.updatedAsset.code} เรียบร้อยแล้ว`
+      );
+      if (serverAutoMode) {
+        void executeServerPush(result.assets, result.transactions);
+      }
     }
   };
 
@@ -980,6 +1077,9 @@ export default function App() {
     });
     setAssets(result.assets);
     setTransactions(result.transactions);
+    if (serverAutoMode) {
+      void executeServerPush(result.assets, result.transactions);
+    }
   };
 
   const handleOpenQuickCheckInOut = (asset: Asset) => {
@@ -994,6 +1094,9 @@ export default function App() {
         activeView={activeView}
         onSelectView={handleNavigate}
         onQuickCheckIn={() => handleNavigate('scanner')}
+        serverAutoMode={serverAutoMode}
+        isSyncing={isSyncing}
+        onRefreshSync={handlePullFromSheet}
       />
 
       <main className={`flex-1 pt-[64px] md:pt-[72px] ${qrAsset ? 'no-print' : ''}`}>
@@ -1003,7 +1106,7 @@ export default function App() {
               <span role="status" className="text-[13px] font-medium text-[var(--primary)]">
                 {toastMessage}
               </span>
-              {connection && (serverAutoMode || hasAccessToken) && (
+              {connection && !serverAutoMode && hasAccessToken && (
                 <button
                   type="button"
                   onClick={() => handlePushToSheetRequest()}
