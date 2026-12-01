@@ -317,6 +317,45 @@ function isDataImageUrl(url: string | undefined): boolean {
   return Boolean(url && url.startsWith('data:image/'));
 }
 
+function extractDriveFileId(url: string | undefined): string | null {
+  if (!url) return null;
+  const thumbMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (thumbMatch?.[1]) return thumbMatch[1];
+  const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch?.[1]) return fileMatch[1];
+  return null;
+}
+
+async function trashDriveFileServer(fileId: string, token: string): Promise<void> {
+  const webhookUrl = process.env.GOOGLE_DRIVE_UPLOAD_WEBHOOK_URL?.trim();
+  if (webhookUrl) {
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', fileId }),
+      });
+      return;
+    } catch (err) {
+      console.error('[api/sheets] Non-fatal webhook delete error:', err);
+      return;
+    }
+  }
+
+  try {
+    await fetch(`${DRIVE_FILES_API}/${encodeURIComponent(fileId)}?supportsAllDrives=true`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ trashed: true }),
+    });
+  } catch (err) {
+    console.error('[api/sheets] Non-fatal Drive trash error:', err);
+  }
+}
+
 async function uploadViaAppsScriptWebhook(
   webhookUrl: string,
   fileName: string,
@@ -706,6 +745,28 @@ export async function POST(request: Request): Promise<Response> {
           body: JSON.stringify({ ranges: trailingClearRanges }),
         }
       );
+    }
+
+    // 4. Clean up orphaned/replaced Google Drive photos (move old replaced/deleted photos to Trash)
+    const activeDriveIds = new Set<string>();
+    for (const a of syncedAssets) {
+      const id = extractDriveFileId(a.photoUrl);
+      if (id) activeDriveIds.add(id);
+    }
+    for (const tx of syncedTransactions) {
+      const id = extractDriveFileId(tx.photoUrl);
+      if (id) activeDriveIds.add(id);
+    }
+
+    const oldDriveIds = new Set<string>();
+    for (const oldAsset of remote.assets) {
+      const oldId = extractDriveFileId(oldAsset.photoUrl);
+      if (oldId && !activeDriveIds.has(oldId)) {
+        oldDriveIds.add(oldId);
+      }
+    }
+    for (const oldId of oldDriveIds) {
+      await trashDriveFileServer(oldId, token);
     }
 
     return jsonResponse({
