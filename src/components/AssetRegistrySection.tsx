@@ -9,6 +9,7 @@ import {
   filterAssets,
   formatThaiDateTime,
   getCategoryLabel,
+  matchesCategory,
 } from '../utils/assetLogic';
 
 interface AssetRegistrySectionProps {
@@ -33,11 +34,28 @@ export function AssetRegistrySection({
   const [categoryFilter, setCategoryFilter] = useState<AssetCategory | 'all'>('all');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
-  const filtered = filterAssets(assets, {
-    query,
-    status: statusFilter,
-    category: categoryFilter,
-  });
+  // Include any extra category values typed directly in Google Sheets so every row is filterable
+  const allCategoryOptions: CategoryOption[] = [...categories];
+  for (const item of assets) {
+    const rawCat = (item.category || '').trim();
+    if (!rawCat) continue;
+    const alreadyCovered = allCategoryOptions.some((c) =>
+      matchesCategory(rawCat, c.key, allCategoryOptions)
+    );
+    if (!alreadyCovered) {
+      allCategoryOptions.push({ key: rawCat, label: rawCat });
+    }
+  }
+
+  const filtered = filterAssets(
+    assets,
+    {
+      query,
+      status: statusFilter,
+      category: categoryFilter,
+    },
+    allCategoryOptions
+  );
 
   const statusTone = (status: AssetStatus) => {
     if (status === 'available') return 'text-[#15803d]';
@@ -119,7 +137,7 @@ export function AssetRegistrySection({
               className="h-10 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[13px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
             >
               <option value="all">ทุกหมวดหมู่</option>
-              {categories.map((cat) => (
+              {allCategoryOptions.map((cat) => (
                 <option key={cat.key} value={cat.key}>
                   {cat.label}
                 </option>

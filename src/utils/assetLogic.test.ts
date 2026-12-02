@@ -280,3 +280,24 @@ test('Auto Smart Merge respects deletedAssetIds and detects same-asset collision
     true
   );
 });
+
+test('filterAssets matches both category keys and Thai category labels filled directly in Sheets', () => {
+  const thaiSheetAssets = [
+    {
+      ...SEED_ASSETS[0],
+      id: 'thai-1',
+      category: 'อุปกรณ์สำนักงาน',
+    },
+    {
+      ...SEED_ASSETS[1],
+      id: 'thai-2',
+      category: 'OFFICE',
+    },
+  ];
+  const matched = filterAssets(thaiSheetAssets, {
+    query: '',
+    status: 'all',
+    category: 'office',
+  });
+  assert.equal(matched.length, 2);
+});

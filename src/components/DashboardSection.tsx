@@ -13,6 +13,7 @@ import {
   STATUS_LABELS,
   computeAssetMetrics,
   formatThaiDateTime,
+  matchesCategory,
 } from '../utils/assetLogic';
 import { MetricCounter } from './MetricCounter';
 
@@ -44,7 +45,7 @@ export function DashboardSection({
   const metrics = computeAssetMetrics(assets);
 
   const categoryBreakdown = categories.map((cat) => {
-    const items = assets.filter((a) => a.category === cat.key);
+    const items = assets.filter((a) => matchesCategory(a.category, cat.key, categories));
     return {
       key: cat.key,
       label: cat.label,

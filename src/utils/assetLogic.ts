@@ -61,9 +61,47 @@ export function getCategoryLabel(
   categoryKey: string,
   categories: CategoryOption[] = DEFAULT_CATEGORIES
 ): string {
-  const found = categories.find((c) => c.key === categoryKey);
+  const normalized = (categoryKey || '').trim().toLowerCase();
+  const found = categories.find(
+    (c) =>
+      c.key.trim().toLowerCase() === normalized ||
+      c.label.trim().toLowerCase() === normalized
+  );
   if (found) return found.label;
-  return CATEGORY_LABELS[categoryKey] || categoryKey || 'ไม่ระบุหมวดหมู่';
+  return CATEGORY_LABELS[normalized] || categoryKey || 'ไม่ระบุหมวดหมู่';
+}
+
+/**
+ * Matches an asset's category value against a selected category key OR its display label
+ * (case-insensitive), so rows filled directly in Google Sheets with Thai labels
+ * (e.g. "อุปกรณ์สำนักงาน") match the same filter as key "office".
+ */
+export function matchesCategory(
+  assetCategory: string,
+  targetKeyOrLabel: string,
+  categories: CategoryOption[] = DEFAULT_CATEGORIES
+): boolean {
+  const assetNorm = (assetCategory || '').trim().toLowerCase();
+  const targetNorm = (targetKeyOrLabel || '').trim().toLowerCase();
+  if (!targetNorm || targetNorm === 'all') return true;
+  if (assetNorm === targetNorm) return true;
+
+  const targetOption = categories.find(
+    (c) =>
+      c.key.trim().toLowerCase() === targetNorm ||
+      c.label.trim().toLowerCase() === targetNorm
+  );
+  if (targetOption) {
+    if (assetNorm === targetOption.key.trim().toLowerCase()) return true;
+    if (assetNorm === targetOption.label.trim().toLowerCase()) return true;
+  }
+
+  const builtInLabel = CATEGORY_LABELS[targetNorm];
+  if (builtInLabel && assetNorm === builtInLabel.trim().toLowerCase()) {
+    return true;
+  }
+
+  return false;
 }
 
 export const SETTINGS_SHEET_HEADERS = ['Type', 'Key', 'Label'];
@@ -240,14 +278,21 @@ export interface AssetFilterCriteria {
   category: AssetCategory | 'all';
 }
 
-export function filterAssets(assets: Asset[], criteria: AssetFilterCriteria): Asset[] {
+export function filterAssets(
+  assets: Asset[],
+  criteria: AssetFilterCriteria,
+  categories: CategoryOption[] = DEFAULT_CATEGORIES
+): Asset[] {
   const normalizedQuery = criteria.query.trim().toLowerCase();
 
   return assets.filter((asset) => {
     if (criteria.status !== 'all' && asset.status !== criteria.status) {
       return false;
     }
-    if (criteria.category !== 'all' && asset.category !== criteria.category) {
+    if (
+      criteria.category !== 'all' &&
+      !matchesCategory(asset.category, criteria.category, categories)
+    ) {
       return false;
     }
     if (!normalizedQuery) {
@@ -262,7 +307,8 @@ export function filterAssets(assets: Asset[], criteria: AssetFilterCriteria): As
       asset.department,
       asset.holder,
       asset.notes,
-      getCategoryLabel(asset.category),
+      asset.category,
+      getCategoryLabel(asset.category, categories),
       STATUS_LABELS[asset.status],
     ]
       .join(' ')
@@ -655,6 +701,35 @@ const VALID_CONDITIONS = new Set<AssetCondition>(['excellent', 'good', 'fair', '
 const VALID_AUDITS = new Set<AuditStatus>(['pending', 'verified', 'issue', 'missing']);
 const VALID_ACTIONS = new Set<TransactionAction>(['check_out', 'check_in', 'audit', 'register', 'update']);
 
+function normalizeAssetStatus(raw: string): AssetStatus {
+  const v = raw.trim().toLowerCase();
+  if (VALID_STATUSES.has(v as AssetStatus)) return v as AssetStatus;
+  if (v.includes('พร้อม')) return 'available';
+  if (v.includes('กำลัง') || v.includes('เบิก')) return 'checked_out';
+  if (v.includes('ซ่อม')) return 'maintenance';
+  if (v.includes('ชำรุด') || v.includes('จำหน่าย')) return 'damaged';
+  return 'available';
+}
+
+function normalizeAssetCondition(raw: string): AssetCondition {
+  const v = raw.trim().toLowerCase();
+  if (VALID_CONDITIONS.has(v as AssetCondition)) return v as AssetCondition;
+  if (v.includes('สมบูรณ์') || v.includes('100')) return 'excellent';
+  if (v.includes('ดี')) return 'good';
+  if (v.includes('ร่องรอย')) return 'fair';
+  if (v.includes('ซ่อม')) return 'needs_repair';
+  return 'good';
+}
+
+function normalizeAuditStatus(raw: string): AuditStatus {
+  const v = raw.trim().toLowerCase();
+  if (VALID_AUDITS.has(v as AuditStatus)) return v as AuditStatus;
+  if (v.includes('ปกติ')) return 'verified';
+  if (v.includes('ชำรุด') || v.includes('ซ่อม')) return 'issue';
+  if (v.includes('ไม่พบ') || v.includes('สูญหาย')) return 'missing';
+  return 'pending';
+}
+
 export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2569'): Asset[] {
   if (!rows || rows.length < 2) return [];
 
@@ -664,9 +739,6 @@ export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2
     if (!row || (!row[1]?.trim() && !row[2]?.trim())) continue;
 
     const categoryRaw = (row[3] || '').trim();
-    const statusRaw = (row[8] || '').trim() as AssetStatus;
-    const conditionRaw = (row[9] || '').trim() as AssetCondition;
-    const auditRaw = (row[16] || '').trim() as AuditStatus;
     const valueParsed = Number(row[11]);
 
     parsed.push({
@@ -678,15 +750,15 @@ export function parseSheetRowsToAssets(rows: string[][], fallbackFiscalYear = '2
       location: (row[5] || 'ภายในหน่วยงาน').trim(),
       department: (row[6] || 'ฝ่ายธุรการ').trim(),
       holder: (row[7] || 'จัดเก็บภายในหน่วยงาน').trim(),
-      status: VALID_STATUSES.has(statusRaw) ? statusRaw : 'available',
-      condition: VALID_CONDITIONS.has(conditionRaw) ? conditionRaw : 'good',
+      status: normalizeAssetStatus(row[8] || ''),
+      condition: normalizeAssetCondition(row[9] || ''),
       purchaseYear: (row[10] || fallbackFiscalYear).trim(),
       purchaseValue: Number.isFinite(valueParsed) && valueParsed >= 0 ? valueParsed : 0,
       photoUrl: (row[12] || '').trim(),
       notes: (row[13] || '').trim(),
       lastUpdated: (row[14] || new Date().toISOString()).trim(),
       auditYear: (row[15] || fallbackFiscalYear).trim(),
-      auditStatus: VALID_AUDITS.has(auditRaw) ? auditRaw : 'pending',
+      auditStatus: normalizeAuditStatus(row[16] || ''),
       auditDate: (row[17] || '').trim(),
       auditBy: (row[18] || '').trim(),
       auditNote: (row[19] || '').trim(),
