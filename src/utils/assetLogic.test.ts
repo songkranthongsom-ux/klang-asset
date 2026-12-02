@@ -14,6 +14,7 @@ import {
   getCurrentThaiFiscalYear,
   hasSameAssetConflict,
   mergeAssetDatasets,
+  normalizeCategoriesAndAssets,
   parseSheetRowsToAssets,
   parseSheetRowsToSettings,
   parseSheetRowsToTransactions,
@@ -300,4 +301,31 @@ test('filterAssets matches both category keys and Thai category labels filled di
     category: 'office',
   });
   assert.equal(matched.length, 2);
+});
+
+test('normalizeCategoriesAndAssets migrates legacy keys (cat-..., it, office) to clean single-value labels', () => {
+  const messySettings = {
+    categories: [
+      { key: 'IT', label: 'คอมพิวเตอร์ / ไอที' },
+      { key: 'OFFICE', label: 'อุปกรณ์สำนักงาน' },
+      { key: 'cat-1796181890061', label: 'Notebook' },
+      { key: 'cat-1796181991673', label: 'IT' },
+    ],
+    departments: [{ key: 'dept-1', label: 'หน่วยงานพัฒนาระบบการเงินผู้ป่วย' }],
+    locations: [{ key: 'loc-1', label: 'S17FINSD' }],
+  };
+  const messyAssets = [
+    { ...SEED_ASSETS[0], id: 'a1', category: 'cat-1796181890061' },
+    { ...SEED_ASSETS[1], id: 'a2', category: 'it' },
+    { ...SEED_ASSETS[2], id: 'a3', category: 'office' },
+    { ...SEED_ASSETS[3], id: 'a4', category: 'cat-1796181991673' },
+  ];
+
+  const normalized = normalizeCategoriesAndAssets(messyAssets, messySettings);
+  assert.equal(normalized.updatedAssetCount, 4);
+  assert.equal(normalized.assets[0].category, 'Notebook');
+  assert.equal(normalized.assets[1].category, 'คอมพิวเตอร์ / ไอที');
+  assert.equal(normalized.assets[2].category, 'อุปกรณ์สำนักงาน');
+  assert.equal(normalized.assets[3].category, 'IT');
+  assert.ok(normalized.settings.categories.every((c) => c.key === c.label));
 });

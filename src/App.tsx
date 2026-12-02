@@ -456,6 +456,30 @@ export default function App() {
     }
   };
 
+  const handleBulkNormalizeCategories = async (
+    nextSettings: OrganizationSettings,
+    nextAssets: Asset[]
+  ) => {
+    setOrgSettings(nextSettings);
+    setAssets(nextAssets);
+    if (!serverAutoMode) {
+      showToast('จัดระเบียบหมวดหมู่เรียบร้อยแล้ว');
+      return;
+    }
+    setIsSavingSettings(true);
+    setLoadingMessage('กำลังจัดระเบียบหมวดหมู่และซิงค์ลง Google Sheets...');
+    try {
+      await saveSettingsToServerSheets(nextSettings, fiscalYear);
+      await executeServerPush(nextAssets, transactions, { forceOverwrite: true });
+      showToast('จัดระเบียบหมวดหมู่ใน Google Sheets เรียบร้อยแล้ว');
+    } catch (err) {
+      handleApiError(err, 'ไม่สามารถจัดระเบียบหมวดหมู่ลง Google Sheets ได้');
+    } finally {
+      setIsSavingSettings(false);
+      setLoadingMessage(null);
+    }
+  };
+
   // --- Google OAuth Fallback Handlers (when Service Account is not configured) ---
   const handleGoogleSignIn = async () => {
     setIsLoggingIn(true);
@@ -1276,6 +1300,7 @@ export default function App() {
             settings={orgSettings}
             isSavingSettings={isSavingSettings}
             onSaveSettings={handleSaveOrgSettings}
+            onBulkNormalizeCategories={handleBulkNormalizeCategories}
             onRequestConfirm={(dialog) => setConfirmDialog(dialog)}
             onNotify={showToast}
           />

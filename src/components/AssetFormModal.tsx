@@ -17,6 +17,7 @@ import {
   DEFAULT_LOCATIONS,
   STATUS_LABELS,
   extractAssetIdFromQr,
+  getCategoryLabel,
   getCurrentThaiFiscalYear,
   validateAssetInput,
 } from '../utils/assetLogic';
@@ -46,7 +47,7 @@ function createInitialForm(
     return {
       code: editingAsset.code,
       name: editingAsset.name,
-      category: editingAsset.category,
+      category: getCategoryLabel(editingAsset.category, categories),
       serialNumber: editingAsset.serialNumber || '',
       location: editingAsset.location,
       department: editingAsset.department,
@@ -63,7 +64,7 @@ function createInitialForm(
   return {
     code: '',
     name: '',
-    category: categories[0]?.key || 'it',
+    category: categories[0]?.label || 'คอมพิวเตอร์ / ไอที',
     serialNumber: '',
     location: locations[0]?.label || '',
     department: departments[0]?.label || '',
@@ -320,11 +321,11 @@ export function AssetFormModal({
                   className="w-full h-11 px-3 rounded-[2px] border border-[var(--border)] bg-white text-[14px] text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 >
                   {categories.map((cat) => (
-                    <option key={cat.key} value={cat.key}>
+                    <option key={cat.key} value={cat.label}>
                       {cat.label}
                     </option>
                   ))}
-                  {!categories.some((c) => c.key === form.category) && form.category && (
+                  {!categories.some((c) => c.label === form.category) && form.category && (
                     <option value={form.category}>{form.category}</option>
                   )}
                 </select>

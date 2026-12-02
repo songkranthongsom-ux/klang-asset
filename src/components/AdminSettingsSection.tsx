@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Shield,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -28,7 +29,7 @@ import {
   fetchManagedUsers,
   resetManagedUserPassword,
 } from '../services/authApi';
-import { matchesCategory } from '../utils/assetLogic';
+import { matchesCategory, normalizeCategoriesAndAssets } from '../utils/assetLogic';
 
 interface AdminSettingsSectionProps {
   currentUser: AuthUser;
@@ -36,6 +37,7 @@ interface AdminSettingsSectionProps {
   settings: OrganizationSettings;
   isSavingSettings: boolean;
   onSaveSettings: (next: OrganizationSettings) => Promise<void>;
+  onBulkNormalizeCategories: (nextSettings: OrganizationSettings, nextAssets: Asset[]) => Promise<void>;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onNotify: (msg: string) => void;
 }
@@ -46,11 +48,14 @@ export function AdminSettingsSection({
   settings,
   isSavingSettings,
   onSaveSettings,
+  onBulkNormalizeCategories,
   onRequestConfirm,
   onNotify,
 }: AdminSettingsSectionProps) {
   // Categories, Departments & Locations state
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [editingCategoryKey, setEditingCategoryKey] = useState<string | null>(null);
+  const [editingCategoryValue, setEditingCategoryValue] = useState('');
   const [newDepartmentLabel, setNewDepartmentLabel] = useState('');
   const [newLocationLabel, setNewLocationLabel] = useState('');
   const [editingLocationKey, setEditingLocationKey] = useState<string | null>(null);
@@ -58,6 +63,9 @@ export function AdminSettingsSection({
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const locations = settings.locations ?? [];
+  const hasLegacyCategories =
+    settings.categories.some((c) => c.key !== c.label) ||
+    assets.some((a) => !settings.categories.some((c) => c.label === a.category));
 
   // User Management state
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -102,18 +110,75 @@ export function AdminSettingsSection({
     e.preventDefault();
     const label = newCategoryLabel.trim();
     if (!label) return;
-    if (settings.categories.some((c) => c.label.toLowerCase() === label.toLowerCase())) {
+    const norm = label.toLowerCase();
+    if (
+      settings.categories.some(
+        (c) => c.label.trim().toLowerCase() === norm || c.key.trim().toLowerCase() === norm
+      )
+    ) {
       setSettingsError(`หมวดหมู่ "${label}" มีอยู่ในระบบแล้ว`);
       return;
     }
     setSettingsError(null);
-    const key = `cat-${Date.now()}`;
+    // Use clean human-readable name as both key and label (no opaque cat-... codes)
     const next: OrganizationSettings = {
       ...settings,
-      categories: [...settings.categories, { key, label }],
+      categories: [...settings.categories, { key: label, label }],
     };
     await onSaveSettings(next);
     setNewCategoryLabel('');
+  };
+
+  const handleSaveEditCategory = async (oldKey: string, oldLabel: string) => {
+    const newLabel = editingCategoryValue.trim();
+    if (!newLabel) return;
+    const norm = newLabel.toLowerCase();
+    if (
+      settings.categories.some(
+        (c) =>
+          c.key !== oldKey &&
+          (c.label.trim().toLowerCase() === norm || c.key.trim().toLowerCase() === norm)
+      )
+    ) {
+      setSettingsError(`หมวดหมู่ "${newLabel}" มีอยู่ในระบบแล้ว`);
+      return;
+    }
+    setSettingsError(null);
+    const nextSettings: OrganizationSettings = {
+      ...settings,
+      categories: settings.categories.map((c) =>
+        c.key === oldKey ? { key: newLabel, label: newLabel } : c
+      ),
+    };
+    const now = new Date().toISOString();
+    const nextAssets = assets.map((a) =>
+      matchesCategory(a.category, oldKey, settings.categories) ||
+      a.category.trim().toLowerCase() === oldLabel.trim().toLowerCase()
+        ? { ...a, category: newLabel, lastUpdated: now }
+        : a
+    );
+    await onBulkNormalizeCategories(nextSettings, nextAssets);
+    setEditingCategoryKey(null);
+    setEditingCategoryValue('');
+  };
+
+  const handleNormalizeAllCategories = () => {
+    const preview = normalizeCategoriesAndAssets(assets, settings);
+    onRequestConfirm({
+      isOpen: true,
+      title: 'จัดระเบียบหมวดหมู่ใน Google Sheets ให้เป็นมาตรฐาน',
+      description:
+        'ระบบจะแปลงรหัสหมวดหมู่เดิมทั้งหมด (เช่น cat-1796..., it, office) เป็นชื่อหมวดหมู่จริงที่อ่านรู้เรื่องตรงๆ และเคลียร์รายการซ้ำในแท็บ Settings ให้อัตโนมัติ (ข้อมูลครุภัณฑ์ไม่สูญหาย)',
+      details: [
+        `หมวดหมู่มาตรฐานหลังจัดระเบียบ: ${preview.settings.categories.map((c) => c.label).join(', ')}`,
+        `จำนวนรายการครุภัณฑ์ที่จะปรับรหัสหมวดหมู่: ${preview.updatedAssetCount} รายการ`,
+      ],
+      confirmLabel: 'ยืนยันจัดระเบียบและซิงค์',
+      variant: 'navy',
+      onConfirm: async () => {
+        await onBulkNormalizeCategories(preview.settings, preview.assets);
+      },
+    });
   };
 
   const handleDeleteCategory = (catKey: string, catLabel: string) => {
@@ -356,11 +421,24 @@ export function AdminSettingsSection({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
           {/* Categories Card */}
           <div className="border border-[var(--border)] p-6 space-y-5">
-            <div className="flex items-center gap-2 text-[var(--foreground)]">
-              <Layers className="w-4 h-4 text-[var(--primary)]" />
-              <h2 className="text-[18px] font-semibold">
-                หมวดหมู่ครุภัณฑ์ ({settings.categories.length})
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--foreground)]">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[var(--primary)]" />
+                <h2 className="text-[18px] font-semibold">
+                  หมวดหมู่ครุภัณฑ์ ({settings.categories.length})
+                </h2>
+              </div>
+              {hasLegacyCategories && (
+                <button
+                  type="button"
+                  onClick={handleNormalizeAllCategories}
+                  disabled={isSavingSettings}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[2px] border border-[var(--primary)] bg-[var(--card)] text-[12px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white disabled:opacity-50 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>จัดระเบียบหมวดในชีต</span>
+                </button>
+              )}
             </div>
 
             <form onSubmit={handleAddCategory} className="flex gap-2">
@@ -371,7 +449,7 @@ export function AdminSettingsSection({
                   setNewCategoryLabel(e.target.value);
                   setSettingsError(null);
                 }}
-                placeholder="เพิ่มหมวดหมู่ใหม่ เช่น ครุภัณฑ์วิทยาศาสตร์"
+                placeholder="เพิ่มหมวดหมู่ใหม่ เช่น Notebook หรือ เฟอร์นิเจอร์"
                 className="flex-1 h-10 px-3.5 rounded-[2px] border border-[var(--border)] text-[14px] focus:border-[var(--primary)] focus:outline-none"
               />
               <button
@@ -389,27 +467,78 @@ export function AdminSettingsSection({
                 const count = assets.filter((a) =>
                   matchesCategory(a.category, cat.key, settings.categories)
                 ).length;
+                const isEditing = editingCategoryKey === cat.key;
                 return (
                   <div
                     key={cat.key}
-                    className="py-3 flex items-center justify-between gap-3 text-[14px]"
+                    className="py-3 flex flex-wrap items-center justify-between gap-3 text-[14px]"
                   >
-                    <div>
-                      <span className="font-medium text-[var(--foreground)]">{cat.label}</span>
-                      <span className="ml-2 font-mono text-[11px] text-[var(--muted-foreground)]">
-                        ({count} รายการ)
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCategory(cat.key, cat.label)}
-                      disabled={isSavingSettings}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] text-[#b91c1c] hover:bg-[#fef2f2] rounded-[2px] disabled:opacity-40"
-                      aria-label={`ลบหมวดหมู่ ${cat.label}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>ลบ</span>
-                    </button>
+                    {isEditing ? (
+                      <div className="flex-1 flex items-center gap-2 min-w-[200px]">
+                        <input
+                          type="text"
+                          value={editingCategoryValue}
+                          onChange={(e) => setEditingCategoryValue(e.target.value)}
+                          className="flex-1 h-9 px-3 rounded-[2px] border border-[var(--primary)] text-[13px] focus:outline-none"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditCategory(cat.key, cat.label)}
+                          disabled={isSavingSettings || !editingCategoryValue.trim()}
+                          className="inline-flex items-center gap-1 h-9 px-3 rounded-[2px] bg-[var(--primary)] text-white text-[12px] font-medium disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>บันทึก</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCategoryKey(null);
+                            setEditingCategoryValue('');
+                          }}
+                          className="inline-flex items-center justify-center w-9 h-9 rounded-[2px] border border-[var(--border)] text-[var(--muted-foreground)]"
+                          aria-label="ยกเลิกการแก้ไขหมวดหมู่"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <span className="font-medium text-[var(--foreground)]">{cat.label}</span>
+                          <span className="ml-2 font-mono text-[11px] text-[var(--muted-foreground)]">
+                            ({count} รายการ)
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCategoryKey(cat.key);
+                              setEditingCategoryValue(cat.label);
+                              setSettingsError(null);
+                            }}
+                            disabled={isSavingSettings}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] text-[var(--foreground)] hover:bg-[var(--card)] rounded-[2px] disabled:opacity-40"
+                            aria-label={`แก้ไขหมวดหมู่ ${cat.label}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategory(cat.key, cat.label)}
+                            disabled={isSavingSettings}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] text-[#b91c1c] hover:bg-[#fef2f2] rounded-[2px] disabled:opacity-40"
+                            aria-label={`ลบหมวดหมู่ ${cat.label}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

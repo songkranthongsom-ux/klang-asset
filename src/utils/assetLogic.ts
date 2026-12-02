@@ -62,46 +62,87 @@ export function getCategoryLabel(
   categories: CategoryOption[] = DEFAULT_CATEGORIES
 ): string {
   const normalized = (categoryKey || '').trim().toLowerCase();
-  const found = categories.find(
-    (c) =>
-      c.key.trim().toLowerCase() === normalized ||
-      c.label.trim().toLowerCase() === normalized
-  );
-  if (found) return found.label;
-  return CATEGORY_LABELS[normalized] || categoryKey || 'ไม่ระบุหมวดหมู่';
+  if (!normalized) return 'ไม่ระบุหมวดหมู่';
+
+  // Prefer exact key match first so legacy keys (e.g. cat-1796..., it, office) map unambiguously
+  const byKey = categories.find((c) => c.key.trim().toLowerCase() === normalized);
+  if (byKey) return byKey.label;
+
+  const byLabel = categories.find((c) => c.label.trim().toLowerCase() === normalized);
+  if (byLabel) return byLabel.label;
+
+  return CATEGORY_LABELS[normalized] || categoryKey;
 }
 
 /**
  * Matches an asset's category value against a selected category key OR its display label
- * (case-insensitive), so rows filled directly in Google Sheets with Thai labels
- * (e.g. "อุปกรณ์สำนักงาน") match the same filter as key "office".
+ * (case-insensitive), resolving each asset's canonical label first to avoid key/label collisions.
  */
 export function matchesCategory(
   assetCategory: string,
   targetKeyOrLabel: string,
   categories: CategoryOption[] = DEFAULT_CATEGORIES
 ): boolean {
-  const assetNorm = (assetCategory || '').trim().toLowerCase();
   const targetNorm = (targetKeyOrLabel || '').trim().toLowerCase();
   if (!targetNorm || targetNorm === 'all') return true;
-  if (assetNorm === targetNorm) return true;
 
-  const targetOption = categories.find(
-    (c) =>
-      c.key.trim().toLowerCase() === targetNorm ||
-      c.label.trim().toLowerCase() === targetNorm
-  );
-  if (targetOption) {
-    if (assetNorm === targetOption.key.trim().toLowerCase()) return true;
-    if (assetNorm === targetOption.label.trim().toLowerCase()) return true;
+  const assetNorm = (assetCategory || '').trim().toLowerCase();
+  if (!assetNorm) return false;
+
+  const assetCanonical = getCategoryLabel(assetCategory, categories).trim().toLowerCase();
+  const targetCanonical = getCategoryLabel(targetKeyOrLabel, categories).trim().toLowerCase();
+
+  return assetCanonical === targetCanonical || assetNorm === targetNorm;
+}
+
+/**
+ * Standardizes all categories to clean human-readable names (`key === label`),
+ * deduplicates Settings categories, and migrates legacy asset category codes
+ * (e.g. `cat-1796...`, `it`, `office`) to their clean labels.
+ */
+export function normalizeCategoriesAndAssets(
+  assets: Asset[],
+  settings: OrganizationSettings
+): {
+  assets: Asset[];
+  settings: OrganizationSettings;
+  updatedAssetCount: number;
+} {
+  const seenLabels = new Map<string, CategoryOption>();
+  for (const cat of settings.categories) {
+    const cleanLabel = cat.label.trim();
+    if (!cleanLabel) continue;
+    const norm = cleanLabel.toLowerCase();
+    if (!seenLabels.has(norm)) {
+      seenLabels.set(norm, { key: cleanLabel, label: cleanLabel });
+    }
   }
 
-  const builtInLabel = CATEGORY_LABELS[targetNorm];
-  if (builtInLabel && assetNorm === builtInLabel.trim().toLowerCase()) {
-    return true;
-  }
+  let updatedAssetCount = 0;
+  const now = new Date().toISOString();
+  const normalizedAssets = assets.map((asset) => {
+    const resolvedLabel = getCategoryLabel(asset.category, settings.categories).trim();
+    if (resolvedLabel && resolvedLabel !== 'ไม่ระบุหมวดหมู่') {
+      const norm = resolvedLabel.toLowerCase();
+      if (!seenLabels.has(norm)) {
+        seenLabels.set(norm, { key: resolvedLabel, label: resolvedLabel });
+      }
+      if (asset.category !== resolvedLabel) {
+        updatedAssetCount += 1;
+        return { ...asset, category: resolvedLabel, lastUpdated: now };
+      }
+    }
+    return asset;
+  });
 
-  return false;
+  return {
+    assets: normalizedAssets,
+    settings: {
+      ...settings,
+      categories: Array.from(seenLabels.values()),
+    },
+    updatedAssetCount,
+  };
 }
 
 export const SETTINGS_SHEET_HEADERS = ['Type', 'Key', 'Label'];
