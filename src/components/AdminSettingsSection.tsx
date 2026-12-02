@@ -28,6 +28,7 @@ import {
   fetchManagedUsers,
   resetManagedUserPassword,
 } from '../services/authApi';
+import { matchesCategory } from '../utils/assetLogic';
 
 interface AdminSettingsSectionProps {
   currentUser: AuthUser;
@@ -116,7 +117,9 @@ export function AdminSettingsSection({
   };
 
   const handleDeleteCategory = (catKey: string, catLabel: string) => {
-    const usedCount = assets.filter((a) => a.category === catKey).length;
+    const usedCount = assets.filter((a) =>
+      matchesCategory(a.category, catKey, settings.categories)
+    ).length;
     if (usedCount > 0) {
       setSettingsError(
         `ไม่สามารถลบหมวดหมู่ "${catLabel}" ได้ เนื่องจากมีครุภัณฑ์ใช้งานอยู่ ${usedCount} รายการ`
@@ -383,7 +386,9 @@ export function AdminSettingsSection({
 
             <div className="divide-y divide-[var(--border)] border-t border-b border-[var(--border)]">
               {settings.categories.map((cat) => {
-                const count = assets.filter((a) => a.category === cat.key).length;
+                const count = assets.filter((a) =>
+                  matchesCategory(a.category, cat.key, settings.categories)
+                ).length;
                 return (
                   <div
                     key={cat.key}
